@@ -4,7 +4,7 @@ let
   makeUsbApp = { name, command, runtimeInputs ? [ ] }:
     let script = pkgs.writeShellApplication {
       inherit name;
-      runtimeInputs = [ nwlink pkgs.nodejs ] ++ runtimeInputs;
+      runtimeInputs = [ nwlink pkgs.nodejs pkgs.coreutils ] ++ runtimeInputs;
       text = ''
         export NUMWORKS_NWLINK=${nwlink}/lib/nwlink/node_modules
         ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''

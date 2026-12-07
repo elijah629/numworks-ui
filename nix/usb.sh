@@ -29,10 +29,28 @@ numworks_validate() {
   done
 }
 
+numworks_check_link() (
+  local scratch app
+  scratch=$(mktemp -d) || return
+  trap 'rm -rf -- "$scratch"' EXIT
+  for app in "$@"; do
+    case "$app" in
+      /*) ;;
+      *) app="./$app" ;;
+    esac
+    rm -f -- "$scratch/app.bin"
+    if ! nwlink nwa-bin "$app" "$scratch/app.bin" || [[ ! -s "$scratch/app.bin" ]]; then
+      printf 'Could not link %s. No apps were installed.\n' "$app" >&2
+      return 1
+    fi
+  done
+)
+
 numworks_upload() {
   local dry_run="$1"
   shift
   numworks_validate "$@" || return
+  numworks_check_link "$@" || return
   printf 'External app set (%s files):\n' "$#"
   printf '  %s\n' "$@"
   if [[ "$dry_run" == true ]]; then

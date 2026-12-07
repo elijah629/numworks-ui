@@ -39,7 +39,7 @@ let
       (p: builtins.elem (packageIdentity p) sharedPackages)
       (externalPackages lockFile);
     in {
-      cargoDeps = if compatible then sharedVendor else vendor lockFile;
+      cargoDeps = vendor lockFile;
       # The shared output is immutable. Cargo writes into a copy and still
       # verifies the compiler, profile, features, and dependency fingerprints.
       preBuild = pkgs.lib.optionalString compatible ''
