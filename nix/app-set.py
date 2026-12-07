@@ -102,6 +102,8 @@ def run():
     modes.add_argument("--list", action="store_true")
     modes.add_argument("--dry-run", action="store_true")
     parser.add_argument("--replace-set", action="store_true")
+    parser.add_argument("--confirm", action="store_true",
+                        help="Require terminal confirmation of the validated full set.")
     parser.add_argument("apps", nargs="*")
     args = parser.parse_args()
 
@@ -119,8 +121,8 @@ def run():
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         saved = None if args.replace_set else load_set(root)
         if args.list:
-            if args.apps or args.replace_set:
-                parser.error("--list does not take app files or --replace-set")
+            if args.apps or args.replace_set or args.confirm:
+                parser.error("--list does not take app files or install options")
             if saved is None:
                 print(f"No app set has been recorded for {profile!r}.")
             else:
@@ -128,7 +130,7 @@ def run():
             return
         if not args.apps:
             parser.error("an NWA app is required")
-        if saved is None and not (args.dry_run or args.replace_set):
+        if saved is None and not (args.dry_run or args.replace_set or args.confirm):
             raise ValueError("No local app set is known. First use --replace-set --dry-run -- "
                              "other-app.nwa ... to list every app you want to keep, "
                              "then run again without --dry-run when ready.")
@@ -143,12 +145,31 @@ def run():
         apps = dict(saved or {})
         apps.update(incoming)
         show(apps, f"Planned external app set ({profile})")
-        if saved is None and not args.replace_set:
-            print("No local baseline. A real first install requires --replace-set.", flush=True)
+        if saved is None:
+            if args.replace_set:
+                print("Replacement mode: only the listed apps will remain.", flush=True)
+            elif args.confirm:
+                print("No saved set on this computer. Installing this list removes any external apps not shown above.", flush=True)
+            else:
+                print("No local baseline. A noninteractive first install requires --replace-set.", flush=True)
+        else:
+            print("Unselected apps from the saved set are kept. Apps installed elsewhere are not detected.", flush=True)
         validate_links(apps, scratch)
         if args.dry_run:
             print("Dry run: no USB access or saved-list changes.")
             return
+        if args.confirm:
+            if not (sys.stdin.isatty() and sys.stderr.isatty()):
+                raise ValueError("Interactive confirmation requires a terminal. No apps were sent.")
+            decision = subprocess.run(
+                ["gum", "confirm", "--default=false", "--affirmative", "Install", "--negative",
+                 "Cancel", f"Send this full set of {len(apps)} app(s) to the calculator?"],
+                check=False,
+            )
+            if decision.returncode in {1, 130, -2}:
+                print("Cancelled. No apps were sent.", flush=True)
+                return
+            decision.check_returncode()
         print("Sending this full set. Apps added outside this tool are not automatically included.", flush=True)
         subprocess.run([os.environ["NUMWORKS_BASH"], "-c", "numworks_doctor"], check=True)
         invoke("install-nwa", *apps.values())

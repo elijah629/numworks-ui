@@ -56,6 +56,9 @@ else:
             self.assertIn("Dry run", call("--dry-run", "--replace-set", a, b))
             self.assertFalse(trace.exists())
             self.assertFalse(manifest.exists())
+            self.assertIn("requires a terminal", call("--confirm", a, ok=False))
+            self.assertFalse(trace.exists())
+            self.assertFalse(manifest.exists())
             call("--replace-set", a, b)
             self.assertEqual(list(json.loads(manifest.read_text())), ["Algebra II", "Ag Banking"])
 
