@@ -1,5 +1,5 @@
 #![no_std]
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 //! Reusable, allocation-free skin, drawing primitives and math input for NumWorks.
 //! The app supplies a drawing surface and owns hardware, navigation, and solvers.
@@ -53,3 +53,9 @@ mod tests {
         assert_ne!(session_accent(1), session_accent(2));
     }
 }
+
+pub mod display;
+#[cfg(feature = "graphics")]
+pub mod render;
+#[cfg(feature = "graphics")]
+pub use {embedded_graphics, embedded_layout};

@@ -1,8 +1,17 @@
 [package]
 name = "numworks-ui"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.96"
 license = "BSD-3-Clause"
 description = "Allocation-free themes, controls and math entry for NumWorks"
 repository = "https://github.com/elijah629/numworks-ui"
+
+[features]
+default = []
+graphics = ["dep:embedded-graphics", "dep:embedded-layout"]
+eadk = ["graphics"]
+
+[dependencies]
+embedded-graphics = {version="=0.8.2",default-features=false,optional=true}
+embedded-layout = {version="=0.4.2",default-features=false,optional=true}

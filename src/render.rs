@@ -1,0 +1,456 @@
+//! Packed, palette-indexed framebuffer with incremental LCD transfers.
+//!
+//! Draw a screen once, then call [`Frame::present`]. Adjacent changed tiles
+//! are sent as one rectangle; a repeated frame makes no display calls.
+pub use crate::display::{HEIGHT, WIDTH};
+use crate::{
+    display::{Display, Rect},
+    theme::*,
+};
+use core::convert::Infallible;
+use embedded_graphics::{
+    pixelcolor::{raw::RawU16, Rgb565},
+    prelude::*,
+    primitives::Rectangle,
+};
+
+const TW: usize = 16;
+const TH: usize = 8;
+const COLS: usize = WIDTH / TW;
+const ROWS: usize = HEIGHT / TH;
+const STRIDE: usize = WIDTH / 2;
+const ACCENT_SLOT: usize = 10;
+
+/// Native RGB565 palette. The accent slot is resolved when presenting.
+pub const PALETTE: [u16; 16] = [
+    BG,
+    SURFACE,
+    NAVY,
+    BLUE,
+    INK,
+    MUTED,
+    PALE,
+    GREEN,
+    MINT,
+    RED,
+    DEFAULT_ACCENT,
+    SHADE,
+    rgb(249, 226, 175),
+    GIVEN,
+    FORMULA,
+    PAPER,
+];
+
+/// Work performed by a single presentation. Useful for regression tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub tiles_checked: usize,
+    pub rectangles: usize,
+    pub pixels: usize,
+}
+
+/// Display storage: 37.5 KiB framebuffer plus tile signatures and a transfer strip.
+///
+/// Put the frame in static storage on the calculator rather than constructing it
+/// on the firmware stack. For RGB565 artwork outside the palette, the closest
+/// theme color is selected. Use the logical [`ACCENT`] color for session accents.
+pub struct Frame {
+    canvas: [u8; STRIDE * HEIGHT],
+    shown: [[u32; 2]; COLS * ROWS],
+    valid: bool,
+    dirty: bool,
+    last_accent: u16,
+}
+
+impl Frame {
+    pub const fn new() -> Self {
+        Self {
+            canvas: [0; STRIDE * HEIGHT],
+            shown: [[0; 2]; COLS * ROWS],
+            valid: false,
+            dirty: false,
+            last_accent: 0,
+        }
+    }
+
+    /// Force the next present to repaint every tile, e.g. after LCD sleep.
+    pub fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
+    fn pixel(&mut self, x: usize, y: usize, c: u8) {
+        let p = &mut self.canvas[y * STRIDE + x / 2];
+        let shift = 4 * ((x + 1) & 1);
+        *p = (*p & !(15 << shift)) | (c << shift);
+    }
+
+    fn color(c: u16) -> u8 {
+        match c {
+            ACCENT => ACCENT_SLOT as u8,
+            BG => 0,
+            SURFACE => 1,
+            NAVY => 2,
+            BLUE => 3,
+            INK => 4,
+            MUTED => 5,
+            PALE => 6,
+            GREEN => 7,
+            MINT => 8,
+            RED => 9,
+            SHADE => 11,
+            GIVEN => 13,
+            FORMULA => 14,
+            PAPER => 15,
+            _ if c == PALETTE[12] => 12,
+            _ => {
+                let rgb = |c: u16| {
+                    (
+                        (c >> 11) as i32 * 2,
+                        ((c >> 5) & 63) as i32,
+                        (c & 31) as i32 * 2,
+                    )
+                };
+                let (r, g, b) = rgb(c);
+                PALETTE
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != ACCENT_SLOT)
+                    .min_by_key(|(_, p)| {
+                        let (rr, gg, bb) = rgb(**p);
+                        (r - rr).pow(2) + (g - gg).pow(2) + (b - bb).pow(2)
+                    })
+                    .map_or(0, |(i, _)| i as u8)
+            }
+        }
+    }
+
+    fn limits(a: &Rectangle) -> (usize, usize, usize, usize) {
+        let left = a.top_left.x.clamp(0, WIDTH as i32) as usize;
+        let top = a.top_left.y.clamp(0, HEIGHT as i32) as usize;
+        let right = a.bottom_right().map_or(left, |p| {
+            p.x.saturating_add(1).clamp(0, WIDTH as i32) as usize
+        });
+        let bottom = a.bottom_right().map_or(top, |p| {
+            p.y.saturating_add(1).clamp(0, HEIGHT as i32) as usize
+        });
+        (left, top, right, bottom)
+    }
+
+    fn signature(&self, tx: usize, ty: usize) -> [u32; 2] {
+        // Hash one packed 32-bit word at a time, not each byte. Two independent
+        // lanes avoid 64-bit multiplies on Cortex-M and retain a 64-bit signature.
+        let mut a = 0x811c9dc5u32;
+        let mut b = 0x9e3779b9u32;
+        let mut off = ty * TH * STRIDE + tx * (TW / 2);
+        for _ in 0..TH {
+            let p = &self.canvas[off..off + 8];
+            a = (a ^ u32::from_le_bytes([p[0], p[1], p[2], p[3]])).wrapping_mul(0x01000193);
+            b = (b ^ u32::from_le_bytes([p[4], p[5], p[6], p[7]])).wrapping_mul(0x85ebca6b);
+            off += STRIDE;
+        }
+        [a, b]
+    }
+
+    /// Flush changed tiles and report work counts. Wait at most once for vblank.
+    pub fn present(&mut self, display: &mut impl Display, accent: u16) -> Stats {
+        let mut stats = Stats::default();
+        let accent = if accent == 0 { DEFAULT_ACCENT } else { accent };
+        let force = !self.valid || self.last_accent != accent;
+        if !force && !self.dirty {
+            return stats;
+        }
+        let mut palette = PALETTE;
+        palette[ACCENT_SLOT] = accent;
+        let mut pixels = [0u16; WIDTH * TH];
+        for ty in 0..ROWS {
+            let mut dirty = 0u32;
+            for tx in 0..COLS {
+                let sig = self.signature(tx, ty);
+                let prior = &mut self.shown[ty * COLS + tx];
+                if force || *prior != sig {
+                    dirty |= 1 << tx;
+                }
+                *prior = sig;
+            }
+            stats.tiles_checked += COLS;
+            while dirty != 0 {
+                let first = dirty.trailing_zeros() as usize;
+                let count = (dirty >> first).trailing_ones() as usize;
+                dirty &= !(((1 << count) - 1) << first);
+                let width = count * TW;
+                let row_bytes = width / 2;
+                for dy in 0..TH {
+                    let src = (ty * TH + dy) * STRIDE + first * (TW / 2);
+                    let dst = dy * width;
+                    for (p, &packed) in pixels[dst..dst + width]
+                        .chunks_exact_mut(2)
+                        .zip(&self.canvas[src..src + row_bytes])
+                    {
+                        p[0] = palette[(packed >> 4) as usize];
+                        p[1] = palette[(packed & 15) as usize];
+                    }
+                }
+                if stats.rectangles == 0 {
+                    display.wait_for_vblank();
+                }
+                display.push_rect(
+                    Rect {
+                        x: (first * TW) as u16,
+                        y: (ty * TH) as u16,
+                        width: width as u16,
+                        height: TH as u16,
+                    },
+                    &pixels[..width * TH],
+                );
+                stats.rectangles += 1;
+                stats.pixels += width * TH;
+            }
+        }
+        self.valid = true;
+        self.dirty = false;
+        self.last_accent = accent;
+        stats
+    }
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OriginDimensions for Frame {
+    fn size(&self) -> Size {
+        Size::new(WIDTH as u32, HEIGHT as u32)
+    }
+}
+
+impl DrawTarget for Frame {
+    type Color = Rgb565;
+    type Error = Infallible;
+
+    fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(
+        &mut self,
+        pixels: I,
+    ) -> Result<(), Infallible> {
+        let mut cache = None;
+        for Pixel(p, c) in pixels {
+            if p.x >= 0 && p.y >= 0 && p.x < WIDTH as i32 && p.y < HEIGHT as i32 {
+                let raw = RawU16::from(c).into_inner();
+                let index = match cache {
+                    Some((last, i)) if last == raw => i,
+                    _ => {
+                        let i = Self::color(raw);
+                        cache = Some((raw, i));
+                        i
+                    }
+                };
+                self.pixel(p.x as usize, p.y as usize, index);
+                self.dirty = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn fill_solid(&mut self, a: &Rectangle, color: Rgb565) -> Result<(), Infallible> {
+        let (left, top, right, bottom) = Self::limits(a);
+        if left >= right || top >= bottom {
+            return Ok(());
+        }
+        let c = Self::color(RawU16::from(color).into_inner());
+        for y in top..bottom {
+            if left % 2 != 0 {
+                self.pixel(left, y, c);
+            }
+            let start = left.div_ceil(2);
+            let end = right / 2;
+            if start < end {
+                self.canvas[y * STRIDE + start..y * STRIDE + end].fill(c * 17);
+            }
+            if right % 2 != 0 {
+                self.pixel(right - 1, y, c);
+            }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn fill_contiguous<I: IntoIterator<Item = Rgb565>>(
+        &mut self,
+        a: &Rectangle,
+        pixels: I,
+    ) -> Result<(), Infallible> {
+        let (left, top, right, bottom) = Self::limits(a);
+        if left >= right || top >= bottom {
+            return Ok(());
+        }
+        let step = a.size.width as usize;
+        let skip_x = (left as i32 - a.top_left.x) as usize;
+        let skip_y = (top as i32 - a.top_left.y) as usize;
+        let mut it = pixels.into_iter().skip(skip_y.saturating_mul(step));
+        for y in top..bottom {
+            for _ in 0..skip_x {
+                if it.next().is_none() {
+                    return Ok(());
+                }
+            }
+            for x in left..right {
+                let Some(c) = it.next() else {
+                    return Ok(());
+                };
+                self.pixel(x, y, Self::color(RawU16::from(c).into_inner()));
+                self.dirty = true;
+            }
+            // Preserve the original row stride across right-edge clipping.
+            for _ in 0..step.saturating_sub(skip_x).saturating_sub(right - left) {
+                if it.next().is_none() {
+                    break;
+                }
+            }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+}
+
+impl crate::Surface for Frame {
+    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: u16) {
+        let _ = self.fill_solid(
+            &Rectangle::new(
+                Point::new(x, y),
+                Size::new(w.max(0) as u32, h.max(0) as u32),
+            ),
+            Rgb565::from(RawU16::new(color)),
+        );
+    }
+
+    fn line(&mut self, from: (i32, i32), to: (i32, i32), color: u16) {
+        use embedded_graphics::primitives::{Line, PrimitiveStyle};
+        let _ = Line::new(Point::new(from.0, from.1), Point::new(to.0, to.1))
+            .into_styled(PrimitiveStyle::with_stroke(
+                Rgb565::from(RawU16::new(color)),
+                1,
+            ))
+            .draw(self);
+    }
+
+    fn text(&mut self, label: &str, x: i32, y: i32, fg: u16, bg: u16) {
+        self.text_clipped(
+            label,
+            x,
+            y,
+            fg,
+            bg,
+            (0, 0, WIDTH as i32, HEIGHT as i32),
+            false,
+        );
+    }
+
+    fn text_clipped(
+        &mut self,
+        label: &str,
+        x: i32,
+        y: i32,
+        fg: u16,
+        bg: u16,
+        clip: (i32, i32, i32, i32),
+        small: bool,
+    ) {
+        use embedded_graphics::{
+            mono_font::{
+                ascii::{FONT_5X8, FONT_7X14},
+                MonoTextStyleBuilder,
+            },
+            text::{Baseline, Text},
+        };
+        let area = Rectangle::new(
+            Point::new(clip.0, clip.1),
+            Size::new(clip.2.max(0) as u32, clip.3.max(0) as u32),
+        );
+        let style = MonoTextStyleBuilder::new()
+            .font(if small { &FONT_5X8 } else { &FONT_7X14 })
+            .text_color(Rgb565::from(RawU16::new(fg)))
+            .background_color(Rgb565::from(RawU16::new(bg)))
+            .build();
+        let _ = Text::with_baseline(label, Point::new(x, y), style, Baseline::Top)
+            .draw(&mut self.clipped(&area));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Probe {
+        waits: usize,
+        rects: usize,
+        first: Option<Rect>,
+    }
+    impl Display for Probe {
+        fn wait_for_vblank(&mut self) {
+            self.waits += 1;
+        }
+        fn push_rect(&mut self, r: Rect, p: &[u16]) {
+            assert!(r.accepts(p));
+            self.first.get_or_insert(r);
+            self.rects += 1;
+        }
+    }
+
+    #[test]
+    fn redraw_is_incremental() {
+        let mut f = Frame::new();
+        let mut out = Probe::default();
+        assert_eq!(f.present(&mut out, DEFAULT_ACCENT).pixels, WIDTH * HEIGHT);
+        assert_eq!((out.waits, out.rects), (1, 30));
+        assert_eq!(f.present(&mut out, DEFAULT_ACCENT), Stats::default());
+        f.draw_iter([Pixel(Point::new(16, 8), Rgb565::from(RawU16::new(INK)))])
+            .unwrap();
+        let mut changed = Probe::default();
+        assert_eq!(
+            f.present(&mut changed, DEFAULT_ACCENT),
+            Stats {
+                tiles_checked: 600,
+                rectangles: 1,
+                pixels: 128
+            }
+        );
+        assert_eq!(
+            changed.first,
+            Some(Rect {
+                x: 16,
+                y: 8,
+                width: 16,
+                height: 8
+            })
+        );
+        assert_eq!(f.present(&mut out, GREEN).pixels, WIDTH * HEIGHT);
+    }
+
+    #[test]
+    fn clipped_contiguous_rows_keep_original_stride() {
+        let mut f = Frame::new();
+        let data = [NAVY, INK, GREEN, RED, MUTED, SURFACE];
+        f.fill_contiguous(
+            &Rectangle::new(Point::new(-1, 1), Size::new(3, 2)),
+            data.into_iter().map(|c| Rgb565::from(RawU16::new(c))),
+        )
+        .unwrap();
+        assert_eq!(
+            f.canvas[STRIDE],
+            (Frame::color(INK) << 4) | Frame::color(GREEN)
+        );
+        assert_eq!(
+            f.canvas[2 * STRIDE],
+            (Frame::color(MUTED) << 4) | Frame::color(SURFACE)
+        );
+        f.fill_contiguous(
+            &Rectangle::new(Point::new(319, 1), Size::new(3, 2)),
+            data.into_iter().map(|c| Rgb565::from(RawU16::new(c))),
+        )
+        .unwrap();
+        assert_eq!(f.canvas[2 * STRIDE - 1] & 15, Frame::color(NAVY));
+        assert_eq!(f.canvas[3 * STRIDE - 1] & 15, Frame::color(RED));
+    }
+}
