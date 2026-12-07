@@ -92,7 +92,7 @@ app's `pkgs`, and wire the artifact your existing build produces:
 ```nix
 # In the app's per-system outputs:
 let usb = import (numworks-ui + "/nix") { inherit pkgs; }; in {
-  upload = usb.makeUpload "${appPackage}/my-app.nwa";
+  install = usb.makeInstall "${appPackage}/my-app.nwa";
   inherit (usb) doctor;
 }
 ```
@@ -100,9 +100,9 @@ let usb = import (numworks-ui + "/nix") { inherit pkgs; }; in {
 That exposes the same commands in each app:
 
 ```sh
-nix run .#upload -- --dry-run
+nix run .#install -- --dry-run
 nix run .#doctor
-nix run .#upload -- -- another-app.nwa
+nix run .#install -- -- another-app.nwa
 ```
 
 A real upload replaces the calculator's external app set. Include the other

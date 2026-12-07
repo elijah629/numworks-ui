@@ -17,11 +17,11 @@ let
     in { type = "app"; program = "${script}/bin/${name}"; };
 in {
   inherit nwlink makeUsbApp;
-  makeUpload = artifact: makeUsbApp {
-    name = "numworks-upload";
+  makeInstall = artifact: makeUsbApp {
+    name = "numworks-install";
     command = ''
       NUMWORKS_ARTIFACT=${pkgs.lib.escapeShellArg (toString artifact)}
-      ${builtins.readFile ./upload.sh}
+      ${builtins.readFile ./install.sh}
     '';
   };
   doctor = makeUsbApp {
