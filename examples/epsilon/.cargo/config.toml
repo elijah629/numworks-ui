@@ -1,0 +1,6 @@
+[build]
+target = "thumbv7em-none-eabihf"
+
+[target.thumbv7em-none-eabihf]
+rustflags = ["-C", "link-arg=--relocatable", "-C", "link-arg=--gc-sections", "-C", "link-arg=--entry=main"]
+runner = ["npx", "--yes", "--", "nwlink@1.0.0", "install-nwa"]
