@@ -83,29 +83,33 @@ its [BSD 3-Clause notice](LICENSE-BSD-3-CLAUSE).
 
 [eadk]: https://github.com/elijah629/numworks-eadk
 
-## Nix USB upload
+## Nix build and install
 
-The optional `nix/` helper is for calculator apps, not part of the Rust crate.
-Use a pinned GitHub input with `flake = false`, import the helper with your
-app's `pkgs`, and wire the artifact your existing build produces:
+Point your app flake at this repository, then pass the Cargo binary name:
 
 ```nix
-# In the app's per-system outputs:
-let usb = import (numworks-ui + "/nix") { inherit pkgs; }; in {
-  install = usb.makeInstall "${appPackage}/my-app.nwa";
-  inherit (usb) doctor;
+{
+  inputs.numworks-ui.url = "github:elijah629/numworks-ui";
+  outputs = { self, numworks-ui }: numworks-ui.lib.mkApp {
+    inherit self;
+    binary = "my-app";
+  };
 }
 ```
 
-That exposes the same commands in each app:
+The shared flake supplies the toolchain, build, install, USB check, and NixOS
+USB rules. The Cargo `device` feature is the default; pass `features` or
+`artifactName` to change it. Apps with custom outputs can pass an `extend`
+Nix file. Matching device dependencies reuse one build in the Nix store.
 
 ```sh
-nix run .#install -- --dry-run
+nix build
 nix run .#doctor
+nix run .#install -- --dry-run
 nix run .#install -- -- another-app.nwa
 ```
 
-A real upload replaces the calculator's external app set. Include the other
-`.nwa` files you want to keep. No firmware installation is involved. On
-NixOS, apps can export `import (numworks-ui + "/nix/nixos-usb.nix")` as
-`nixosModules.numworks-usb` to grant USB access to the logged-in local user.
+Dry runs link each listed app locally without touching USB. A real install
+replaces the external app set; include the other `.nwa` files you want to keep.
+On NixOS, import your app's `nixosModules.numworks-usb` if USB permissions are
+missing. The installer does not flash calculator firmware.
