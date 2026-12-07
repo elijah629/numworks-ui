@@ -2,6 +2,14 @@
 use crate::theme as ui;
 // Pixel-continuous line: advance by columns and fill the complete interval
 // between two neighboring samples so steep stems do not look like dotted lines.
+fn fraction_gap(small: bool) -> i32 {
+    if small {
+        2
+    } else {
+        3
+    }
+}
+
 fn stroke(p: impl MathCanvas, (x0, y0): (i32, i32), (x1, y1): (i32, i32), fg: u16) {
     let distance = x1 - x0;
     if distance <= 0 {
@@ -496,9 +504,9 @@ impl<'a> Layout<'a> {
                     cursor,
                     x + (w - c.width as i32) / 2,
                     if child == a {
-                        y - 3 - c.down as i32
+                        y - fraction_gap(n.small) - c.down as i32
                     } else {
-                        y + 3 + c.up as i32
+                        y + fraction_gap(n.small) + c.up as i32
                     },
                 )
             }
@@ -570,6 +578,93 @@ impl<'a> Layout<'a> {
             _ => None,
         }
     }
+    #[allow(clippy::too_many_arguments)]
+    fn delimiter(
+        &self,
+        p: impl MathCanvas,
+        token: &str,
+        x: i32,
+        y: i32,
+        n: Node,
+        fg: u16,
+        bg: u16,
+    ) {
+        let normal_height = if n.small { 8 } else { 14 };
+        if n.up + n.down <= normal_height + 2 || !matches!(token, "(" | ")" | "[" | "]" | "{" | "}")
+        {
+            p.text_font(token, x, y - if n.small { 4 } else { 7 }, fg, bg, n.small);
+            return;
+        }
+        let (inside, outside) = if matches!(token, "(" | "[" | "{") {
+            (4, 1)
+        } else {
+            (1, 4)
+        };
+        let top = y - i32::from(n.up);
+        let bottom = y + i32::from(n.down) - 1;
+        let mid = (top + bottom) / 2;
+        match token {
+            "(" | ")" => {
+                let bend = 4;
+                let (x1, x2) = (x + inside, x + outside);
+                for (a, b, c, d) in [
+                    (x1, top, x2, top + bend),
+                    (x2, top + bend, x2, bottom - bend),
+                    (x2, bottom - bend, x1, bottom),
+                ] {
+                    if a <= c {
+                        stroke(p, (a, b), (c, d), fg);
+                    } else {
+                        stroke(p, (c, d), (a, b), fg);
+                    }
+                }
+            }
+            "{" | "}" => {
+                let edge = if inside > outside {
+                    outside + 1
+                } else {
+                    outside - 1
+                };
+                p.fill(x + edge, top + 2, 1, mid - top - 2, fg);
+                p.fill(x + edge, mid + 1, 1, bottom - mid - 2, fg);
+                p.fill(x + inside.min(edge), top, 1 + (inside - edge).abs(), 1, fg);
+                p.fill(
+                    x + inside.min(edge),
+                    bottom,
+                    1 + (inside - edge).abs(),
+                    1,
+                    fg,
+                );
+                p.fill(
+                    x + outside.min(edge),
+                    mid,
+                    1 + (outside - edge).abs(),
+                    1,
+                    fg,
+                );
+                p.fill(x + edge, top + 1, 1, 1, fg);
+                p.fill(x + edge, bottom - 1, 1, 1, fg);
+            }
+            _ => {
+                p.fill(x + outside, top, 1, bottom - top + 1, fg);
+                p.fill(
+                    x + inside.min(outside),
+                    top,
+                    1 + (inside - outside).abs(),
+                    1,
+                    fg,
+                );
+                p.fill(
+                    x + inside.min(outside),
+                    bottom,
+                    1 + (inside - outside).abs(),
+                    1,
+                    fg,
+                );
+            }
+        }
+    }
+
     pub fn draw(&self, id: Id, x: i32, y: i32, p: impl MathCanvas, fg: u16, bg: u16) {
         let n = self.node(id);
         let w = n.width as i32;
@@ -592,7 +687,7 @@ impl<'a> Layout<'a> {
                 self.draw(
                     a,
                     x + (w - self.node(a).width as i32) / 2,
-                    y - 3 - self.node(a).down as i32,
+                    y - fraction_gap(n.small) - self.node(a).down as i32,
                     p,
                     fg,
                     bg,
@@ -601,7 +696,7 @@ impl<'a> Layout<'a> {
                 self.draw(
                     b,
                     x + (w - self.node(b).width as i32) / 2,
-                    y + 3 + self.node(b).up as i32,
+                    y + fraction_gap(n.small) + self.node(b).up as i32,
                     p,
                     fg,
                     bg,
@@ -638,16 +733,9 @@ impl<'a> Layout<'a> {
                     _ => "(",
                 };
                 let right = self.closing(n);
-                p.text_font(left, x, y - if n.small { 4 } else { 7 }, fg, bg, n.small);
+                self.delimiter(p, left, x, y, n, fg, bg);
                 self.draw(a, x + char_width, y, p, fg, bg);
-                p.text_font(
-                    right,
-                    x + w - char_width,
-                    y - if n.small { 4 } else { 7 },
-                    fg,
-                    bg,
-                    n.small,
-                );
+                self.delimiter(p, right, x + w - char_width, y, n, fg, bg);
             }
             Kind::Hidden(a) => self.draw(a, x, y, p, fg, bg),
             Kind::Root(a) => {
@@ -675,23 +763,9 @@ impl<'a> Layout<'a> {
                     n.small,
                 );
                 let offset = (n.marker - n.start) as i32 * char_width;
-                p.text_font(
-                    "(",
-                    x + offset,
-                    y - if n.small { 4 } else { 7 },
-                    fg,
-                    bg,
-                    n.small,
-                );
+                self.delimiter(p, "(", x + offset, y, n, fg, bg);
                 self.draw(a, x + offset + char_width, y, p, fg, bg);
-                p.text_font(
-                    ")",
-                    x + w - char_width,
-                    y - if n.small { 4 } else { 7 },
-                    fg,
-                    bg,
-                    n.small,
-                );
+                self.delimiter(p, ")", x + w - char_width, y, n, fg, bg);
             }
             Kind::Text => {
                 let text = &self.source[n.start as usize..n.end as usize];
