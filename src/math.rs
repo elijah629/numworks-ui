@@ -1,5 +1,27 @@
 //! Bounded math typesetting and caret geometry for fixed-size displays.
 use crate::theme as ui;
+// Pixel-continuous line: advance by columns and fill the complete interval
+// between two neighboring samples so steep stems do not look like dotted lines.
+fn stroke(p: impl MathCanvas, (x0, y0): (i32, i32), (x1, y1): (i32, i32), fg: u16) {
+    let distance = x1 - x0;
+    if distance <= 0 {
+        p.fill(x0, y0.min(y1), 1, (y1 - y0).abs() + 1, fg);
+        return;
+    }
+    let mut previous = y0;
+    for dx in 0..=distance {
+        let next = y0 + (y1 - y0) * dx / distance;
+        p.fill(
+            x0 + dx,
+            previous.min(next),
+            1,
+            (previous - next).abs() + 1,
+            fg,
+        );
+        previous = next;
+    }
+}
+
 pub trait MathCanvas: Copy {
     fn fill(self, x: i32, y: i32, width: i32, height: i32, color: u16);
     fn text_font(self, text: &str, x: i32, y: i32, fg: u16, bg: u16, small: bool);
@@ -218,7 +240,7 @@ impl<'a> Layout<'a> {
                             (name_end - start) as i16 * 7 + 14
                         },
                     up: n.up + if root { 3 } else { 0 },
-                    down: n.down,
+                    down: if root { n.down.max(5) } else { n.down },
                     small: false,
                 });
             }
@@ -336,7 +358,11 @@ impl<'a> Layout<'a> {
                     } else {
                         0
                     };
-                n.down = c.down;
+                n.down = if matches!(n.kind, Kind::Root(_)) {
+                    c.down.max(4)
+                } else {
+                    c.down
+                };
             }
         }
         self.nodes[id as usize] = n;
@@ -625,12 +651,19 @@ impl<'a> Layout<'a> {
             }
             Kind::Hidden(a) => self.draw(a, x, y, p, fg, bg),
             Kind::Root(a) => {
-                let top = y - n.up as i32;
-                p.fill(x + 10, top, w - 10, 1, fg);
-                p.fill(x + 10, top, 1, n.up as i32 + 4, fg);
-                p.fill(x + 7, y + 3, 3, 1, fg);
-                p.fill(x + 4, y, 3, 1, fg);
-                self.draw(a, x + if n.small { 10 } else { 14 }, y, p, fg, bg);
+                let top = y - i32::from(n.up);
+                let (tick, knee, stem, low, inset) = if n.small {
+                    (1, 3, 7, 3, 10)
+                } else {
+                    (2, 5, 10, 4, 14)
+                };
+                // Follow the hook through to the vinculum, including when a
+                // fraction or a second radical makes the radicand taller.
+                stroke(p, (x, y + 1), (x + tick, y - 1), fg);
+                stroke(p, (x + tick, y - 1), (x + knee, y + low), fg);
+                stroke(p, (x + knee, y + low), (x + stem, top), fg);
+                p.fill(x + stem, top, w - stem, 1, fg);
+                self.draw(a, x + inset, y, p, fg, bg);
             }
             Kind::Call(a) => {
                 p.text_font(
