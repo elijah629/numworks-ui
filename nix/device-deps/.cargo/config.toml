@@ -1,0 +1,9 @@
+[target.thumbv7em-none-eabihf]
+rustflags = [
+  "-C", "link-arg=--relocatable",
+  "-C", "link-arg=--gc-sections",
+  "-C", "link-arg=--entry=main",
+  "-C", "link-arg=-Tscripts/nwa.ld",
+  "-C", "link-arg=--discard-all",
+  "-C", "link-arg=--strip-debug",
+]

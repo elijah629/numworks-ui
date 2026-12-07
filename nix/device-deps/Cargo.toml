@@ -1,0 +1,25 @@
+[package]
+name = "numworks-device-deps"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Dependency cache seed for NumWorks device builds calculators"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1
+
+[dependencies]
+numworks-ui = { git = "https://github.com/elijah629/numworks-ui", rev = "c10c78d2f6dab258d710a517f3d4778fb7b92811", features = ["graphics", "eadk"] }
+embedded-graphics = { version = "=0.8.2", default-features = false }
+micromath = "=2.1.0"
+spin = { version = "=0.12.3", default-features = false, features = ["mutex", "spin_mutex"] }
+
+[build-dependencies]
+numworks-ui = { git = "https://github.com/elijah629/numworks-ui", rev = "c10c78d2f6dab258d710a517f3d4778fb7b92811" }
