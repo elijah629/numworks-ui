@@ -3,7 +3,7 @@ name = "numworks-ui"
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.96"
-license = "BSD-3-Clause"
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
 description = "Allocation-free themes, controls and math entry for NumWorks"
 repository = "https://github.com/elijah629/numworks-ui"
 
