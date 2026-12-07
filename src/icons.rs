@@ -38,8 +38,8 @@ pub fn key_glyph(ui: &mut impl Surface, glyph: KeyGlyph, x: i32, y: i32) {
     let mut stroke = |a, b, c, d| ui.line((x + a, y + b), (x + c, y + d), INK);
     let mut triangle = |x0, y0, dx, dy| {
         let tip = (x0 + dx * 2, y0 + dy * 2);
-        let a = (x0 - dx - 2 * dy, y0 - dy + 2 * dx);
-        let b = (x0 - dx + 2 * dy, y0 - dy - 2 * dx);
+        let a = (x0 - 2 * dx - 2 * dy, y0 - 2 * dy + 2 * dx);
+        let b = (x0 - 2 * dx + 2 * dy, y0 - 2 * dy - 2 * dx);
         stroke(tip.0, tip.1, a.0, a.1);
         stroke(a.0, a.1, b.0, b.1);
         stroke(b.0, b.1, tip.0, tip.1);
@@ -51,20 +51,43 @@ pub fn key_glyph(ui: &mut impl Surface, glyph: KeyGlyph, x: i32, y: i32) {
                 triangle(15, 8, 1, 0);
             }
             if !matches!(glyph, KeyGlyph::Horizontal) {
-                triangle(9, 4, 0, -1);
-                triangle(9, 13, 0, 1);
+                triangle(9, 2, 0, -1);
+                triangle(9, 14, 0, 1);
             }
         }
         KeyGlyph::Ok => {
-            stroke(5, 1, 12, 1);
-            stroke(12, 1, 16, 5);
-            stroke(16, 5, 16, 11);
-            stroke(16, 11, 12, 15);
-            stroke(12, 15, 5, 15);
-            stroke(5, 15, 1, 11);
-            stroke(1, 11, 1, 5);
-            stroke(1, 5, 5, 1);
-            ui.text_clipped("OK", x + 4, y + 5, INK, NAVY, (x + 3, y + 4, 12, 9), true);
+            // An odd-sized outline and a fixed 9×5 glyph share the same
+            // pixel center. System text fonts have asymmetric side bearings.
+            let outline = [
+                (6, 0),
+                (12, 0),
+                (17, 5),
+                (17, 11),
+                (12, 16),
+                (6, 16),
+                (1, 11),
+                (1, 5),
+                (6, 0),
+            ];
+            for pair in outline.windows(2) {
+                stroke(pair[0].0, pair[0].1, pair[1].0, pair[1].1);
+            }
+            for (dy, bits) in [
+                0b111001001,
+                0b101001010,
+                0b101001100,
+                0b101001010,
+                0b111001001,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for dx in 0..9 {
+                    if bits & (1 << (8 - dx)) != 0 {
+                        ui.fill(x + 5 + dx, y + 6 + dy as i32, 1, 1, INK);
+                    }
+                }
+            }
         }
         KeyGlyph::Execute => {
             ui.fill(x, y + 3, 21, 11, SURFACE);
