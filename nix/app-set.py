@@ -15,8 +15,11 @@ import tempfile
 
 
 def digest(path):
+    sha = hashlib.sha256()
     with path.open("rb") as blob:
-        return hashlib.file_digest(blob, "sha256").hexdigest()
+        for block in iter(lambda: blob.read(65536), b""):
+            sha.update(block)
+    return sha.hexdigest()
 
 
 def load_set(root):
