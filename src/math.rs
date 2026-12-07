@@ -905,3 +905,69 @@ pub fn draw_editor(
     }
     // The source line also marks selection, including hidden structural bytes.
 }
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+    use core::cell::RefCell;
+
+    #[derive(Clone, Copy)]
+    struct Pixels<'a>(&'a RefCell<[[bool; 128]; 120]>);
+    impl MathCanvas for Pixels<'_> {
+        fn fill(self, x: i32, y: i32, w: i32, h: i32, _: u16) {
+            let mut map = self.0.borrow_mut();
+            for row in y..y + h {
+                for col in x..x + w {
+                    map[row as usize][col as usize] = true;
+                }
+            }
+        }
+        fn text_font(self, _: &str, _: i32, _: i32, _: u16, _: u16, _: bool) {}
+    }
+
+    #[test]
+    fn radicals_keep_one_connected_hook_and_roof_at_both_sizes() {
+        for (source, compact) in [
+            ("sqrt(x+4)", false),
+            ("sqrt((x+1)/(sqrt(4)))", false),
+            ("sqrt(x+4)", true),
+        ] {
+            let mut l = Layout::new(source);
+            let root = l.expression(0);
+            if compact {
+                l.compact(root);
+            }
+            let n = l.node(root);
+            let map = RefCell::new([[false; 128]; 120]);
+            l.draw(root, 8, 45, Pixels(&map), ui::INK, ui::BG);
+            let map = map.into_inner();
+            let roof = (45 - i32::from(n.up)) as usize;
+            let stem = if compact { 7 } else { 10 };
+            assert!(map[roof][8 + stem..8 + n.width as usize].iter().all(|&p| p));
+            assert!(map[46][8]);
+            for x in 8..8 + stem {
+                assert!(
+                    (0..120).any(|y| map[y][x] && map[y][x + 1]),
+                    "{source}: disconnected at {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_fraction_caret_stays_inside_its_measured_extents() {
+        let mut l = Layout::new("(x+1)/(sqrt(4))");
+        let root = l.expression(0);
+        l.compact(root);
+        let n = l.node(root);
+        let Kind::Fraction(a, b) = n.kind else {
+            panic!("expected fraction")
+        };
+        let top = l.node(a);
+        let bottom = l.node(b);
+        let (_, a_y) = l.cursor(root, 2, 0, 0);
+        let (_, b_y) = l.cursor(root, 9, 0, 0);
+        assert_eq!(a_y - i32::from(top.up), -i32::from(n.up));
+        assert_eq!(b_y + i32::from(bottom.down), i32::from(n.down));
+    }
+}
