@@ -3,7 +3,7 @@
 
 use numworks_ui::{
     components::{header, key_footer, menu_row},
-    display::{random, EadkDisplay},
+    eadk::{input::Event, Epsilon},
     icons::KeyGlyph,
     render::Frame,
     theme::{session_accent, ACCENT},
@@ -22,10 +22,6 @@ static API: u32 = 0;
 static ICON: [u8; include_bytes!("../assets/demo.nwi").len()] =
     *include_bytes!("../assets/demo.nwi");
 
-extern "C" {
-    fn eadk_event_get(timeout: *mut i32) -> u16;
-}
-
 static mut FRAME: Frame = Frame::new();
 
 #[no_mangle]
@@ -33,7 +29,8 @@ pub extern "C" fn main() {
     // Epsilon invokes one app entry point at a time; no interrupt accesses FRAME.
     let screen = unsafe { &mut *core::ptr::addr_of_mut!(FRAME) };
     screen.begin_session();
-    let accent = session_accent(random());
+    let mut hardware = Epsilon::new();
+    let accent = session_accent(hardware.system().random_u32());
     let mut selected = 0;
     let mut redraw = true;
     loop {
@@ -50,16 +47,18 @@ pub extern "C" fn main() {
                 "",
                 &[(KeyGlyph::Vertical, "Move"), (KeyGlyph::Back, "Exit")],
             );
-            screen.present(&mut EadkDisplay, accent);
+            screen.present(&mut hardware, accent);
         }
-        let mut timeout = 60_000;
-        let key = unsafe { eadk_event_get(&mut timeout) };
+        let key = hardware
+            .input()
+            .poll(core::time::Duration::from_secs(60))
+            .event;
         redraw = true;
         match key {
-            1 => selected = (selected + 2) % 3,
-            2 => selected = (selected + 1) % 3,
-            5 | 6 | 217 => break,
-            8 => screen.invalidate(),
+            Event::Up => selected = (selected + 2) % 3,
+            Event::Down => selected = (selected + 1) % 3,
+            Event::Back | Event::Home | Event::Terminate => break,
+            Event::Power => screen.invalidate(),
             _ => redraw = false,
         }
     }
@@ -67,8 +66,10 @@ pub extern "C" fn main() {
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    let mut hardware = Epsilon::new();
     loop {
-        let mut timeout = 60_000;
-        unsafe { eadk_event_get(&mut timeout) };
+        hardware
+            .clock()
+            .sleep(core::time::Duration::from_millis(50));
     }
 }

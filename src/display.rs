@@ -29,41 +29,50 @@ pub trait Display {
     fn push_rect(&mut self, rect: Rect, pixels: &[u16]);
 }
 
-/// Epsilon external-app transport. Keep app metadata, entry point and panic handler in the executable.
-#[cfg(all(feature = "eadk", target_os = "none"))]
+/// Epsilon external-app transport. Keep metadata, startup, and panic handling
+/// in the app executable. Prefer passing an existing [`crate::eadk::Epsilon`]
+/// directly when the app uses other EADK peripherals.
+#[cfg(all(feature = "eadk", target_arch = "arm", target_os = "none"))]
 pub struct EadkDisplay;
 
-#[cfg(all(feature = "eadk", target_os = "none"))]
+#[cfg(all(feature = "eadk", target_arch = "arm", target_os = "none"))]
 mod firmware {
     use super::{Display, EadkDisplay, Rect};
+    use numworks_eadk::{screen, Epsilon};
 
-    extern "C" {
-        fn eadk_display_push_rect(rect: Rect, pixels: *const u16);
-        fn eadk_display_wait_for_vblank() -> bool;
-        fn eadk_random() -> u32;
-    }
-
-    impl Display for EadkDisplay {
+    impl Display for Epsilon {
+        #[inline]
         fn wait_for_vblank(&mut self) {
-            // SAFETY: Epsilon supplies the EADK syscall for external apps.
-            let _ = unsafe { eadk_display_wait_for_vblank() };
+            let _ = self.display().wait_for_vblank();
         }
 
+        #[inline]
         fn push_rect(&mut self, rect: Rect, pixels: &[u16]) {
-            if rect.accepts(pixels) {
-                // SAFETY: validated slice covers the in-bounds packed rectangle;
-                // EADK copies synchronously and does not retain the pointer.
-                unsafe { eadk_display_push_rect(rect, pixels.as_ptr()) };
+            if let Ok(area) = screen::Rect::new(rect.x, rect.y, rect.width, rect.height) {
+                // The device adapter checks the exact RGB565 slice length and
+                // forwards the original pointer in one firmware call.
+                let _ = self.display().write_pixels(area, pixels);
             }
         }
     }
 
-    /// Randomness supplied by Epsilon, useful for selecting a session accent.
+    impl Display for EadkDisplay {
+        #[inline]
+        fn wait_for_vblank(&mut self) {
+            Display::wait_for_vblank(&mut Epsilon::new());
+        }
+
+        #[inline]
+        fn push_rect(&mut self, rect: Rect, pixels: &[u16]) {
+            Display::push_rect(&mut Epsilon::new(), rect, pixels);
+        }
+    }
+
+    /// Firmware randomness, e.g. to choose a session accent.
     pub fn random() -> u32 {
-        // SAFETY: this firmware syscall has no parameters or pointer arguments.
-        unsafe { eadk_random() }
+        Epsilon::new().system().random_u32()
     }
 }
 
-#[cfg(all(feature = "eadk", target_os = "none"))]
+#[cfg(all(feature = "eadk", target_arch = "arm", target_os = "none"))]
 pub use firmware::random;

@@ -89,11 +89,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "numworks-eadk"
+version = "0.2.0"
+source = "git+https://github.com/elijah629/numworks-eadk?rev=eed8e4c8715e4974d338bb558721e15a8dcffe2e#eed8e4c8715e4974d338bb558721e15a8dcffe2e"
+
+[[package]]
 name = "numworks-ui"
 version = "0.2.0"
 dependencies = [
  "embedded-graphics",
  "embedded-layout",
+ "numworks-eadk",
 ]
 
 [[package]]

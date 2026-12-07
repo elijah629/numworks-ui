@@ -1,5 +1,5 @@
 #![no_std]
-#![deny(unsafe_op_in_unsafe_fn)]
+#![forbid(unsafe_code)]
 
 //! Reusable, allocation-free skin, drawing primitives and math input for NumWorks.
 //! The app supplies a drawing surface and owns hardware, navigation, and solvers.
@@ -59,3 +59,6 @@ pub mod display;
 pub mod render;
 #[cfg(feature = "graphics")]
 pub use {embedded_graphics, embedded_layout};
+
+#[cfg(all(feature = "eadk", target_arch = "arm", target_os = "none"))]
+pub use numworks_eadk as eadk;

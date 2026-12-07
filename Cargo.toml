@@ -10,8 +10,11 @@ repository = "https://github.com/elijah629/numworks-ui"
 [features]
 default = []
 graphics = ["dep:embedded-graphics", "dep:embedded-layout"]
-eadk = ["graphics"]
+eadk = ["graphics", "dep:numworks-eadk"]
 
 [dependencies]
 embedded-graphics = {version="=0.8.2",default-features=false,optional=true}
 embedded-layout = {version="=0.4.2",default-features=false,optional=true}
+
+[target.'cfg(all(target_os = "none", target_arch = "arm"))'.dependencies]
+numworks-eadk = { git = "https://github.com/elijah629/numworks-eadk", rev = "eed8e4c8715e4974d338bb558721e15a8dcffe2e", version = "0.2.0", features = ["device"], optional = true }

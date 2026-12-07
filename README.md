@@ -2,7 +2,7 @@
 
 A `no_std` UI toolkit for NumWorks calculators running Epsilon. Draw with
 [embedded-graphics][eg], arrange views with [embedded-layout][layout], and
-send the frame to the calculator through EADK. No heap allocator or widget
+send the frame to the calculator through [numworks-eadk][eadk]. No heap allocator or widget
 runtime is required.
 
 <table>
@@ -66,7 +66,7 @@ follows the expression.
 | --- | --- |
 | No optional features | Themes, screen helpers, key icons, and math editing with your own drawing surface. |
 | `graphics` | A frame that works as an RGB565 `DrawTarget`, plus embedded-layout for composing views. |
-| `eadk` | The graphics feature and a NumWorks display adapter for Epsilon external apps. |
+| `eadk` | The graphics feature plus a public EADK dependency, pinned for native ARM only. Pass its `Epsilon` handle directly to `Frame::present`. |
 
 Use `cargo test --all-features` for host tests and
 `cargo doc --all-features --no-deps --open` for the API reference.
@@ -80,3 +80,5 @@ its [BSD 3-Clause notice](LICENSE-BSD-3-CLAUSE).
 [eg]: https://github.com/embedded-graphics/embedded-graphics
 [layout]: https://docs.rs/embedded-layout/
 [template]: https://github.com/numworks/epsilon/tree/master/epsilon/external_apps/sample_rust
+
+[eadk]: https://github.com/elijah629/numworks-eadk
