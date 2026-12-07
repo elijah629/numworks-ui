@@ -17,6 +17,7 @@ let
     in { type = "app"; program = "${script}/bin/${name}"; };
 in {
   inherit nwlink makeUsbApp;
+  shell = ./usb.sh;
   makeInstall = artifact: makeUsbApp {
     name = "numworks-install";
     command = ''

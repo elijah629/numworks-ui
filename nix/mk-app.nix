@@ -68,7 +68,7 @@ let
       extra = lib.optionalAttrs (extend != null) (import extend {
         inherit self pkgs system mkDevicePackage usb base;
       });
-    in lib.recursiveUpdate base extra);
+    in lib.mapAttrs (name: group: group // (extra.${name} or { })) base);
 in
 lib.genAttrs [ "packages" "apps" "checks" "devShells" ]
   (name: lib.mapAttrs (_: systemOutputs: systemOutputs.${name}) outputs)
