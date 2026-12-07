@@ -32,6 +32,7 @@ static mut FRAME: Frame = Frame::new();
 pub extern "C" fn main() {
     // Epsilon invokes one app entry point at a time; no interrupt accesses FRAME.
     let screen = unsafe { &mut *core::ptr::addr_of_mut!(FRAME) };
+    screen.begin_session();
     let accent = session_accent(random());
     let mut selected = 0;
     let mut redraw = true;

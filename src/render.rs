@@ -73,6 +73,16 @@ impl Frame {
         }
     }
 
+    /// Clear old pixels and force a full transfer for a new app session.
+    ///
+    /// This resets in place, without putting a replacement framebuffer on the stack.
+    pub fn begin_session(&mut self) {
+        self.canvas.fill(0);
+        self.valid = false;
+        self.dirty = true;
+        self.last_accent = 0;
+    }
+
     /// Force the next present to repaint every tile, e.g. after LCD sleep.
     pub fn invalidate(&mut self) {
         self.valid = false;
@@ -152,6 +162,7 @@ impl Frame {
     }
 
     /// Flush changed tiles and report work counts. Wait at most once for vblank.
+    #[inline(never)]
     pub fn present(&mut self, display: &mut impl Display, accent: u16) -> Stats {
         let mut stats = Stats::default();
         let accent = if accent == 0 { DEFAULT_ACCENT } else { accent };
@@ -161,7 +172,9 @@ impl Frame {
         }
         let mut palette = PALETTE;
         palette[ACCENT_SLOT] = accent;
-        let mut pixels = [0u16; WIDTH * TH];
+        // A wide repaint uses two short transfers, so startup doesn't require
+        // a 5 KiB temporary on the same stack as the calling app.
+        let mut pixels = [0u16; WIDTH * (TH / 2)];
         for ty in 0..ROWS {
             let mut dirty = 0u32;
             for tx in 0..COLS {
@@ -179,31 +192,35 @@ impl Frame {
                 dirty &= !(((1 << count) - 1) << first);
                 let width = count * TW;
                 let row_bytes = width / 2;
-                for dy in 0..TH {
-                    let src = (ty * TH + dy) * STRIDE + first * (TW / 2);
-                    let dst = dy * width;
-                    for (p, &packed) in pixels[dst..dst + width]
-                        .chunks_exact_mut(2)
-                        .zip(&self.canvas[src..src + row_bytes])
-                    {
-                        p[0] = palette[(packed >> 4) as usize];
-                        p[1] = palette[(packed & 15) as usize];
+                let rows_per_push = (pixels.len() / width).min(TH);
+                for start_y in (0..TH).step_by(rows_per_push) {
+                    let height = (TH - start_y).min(rows_per_push);
+                    for dy in 0..height {
+                        let src = (ty * TH + start_y + dy) * STRIDE + first * (TW / 2);
+                        let dst = dy * width;
+                        for (p, &packed) in pixels[dst..dst + width]
+                            .chunks_exact_mut(2)
+                            .zip(&self.canvas[src..src + row_bytes])
+                        {
+                            p[0] = palette[(packed >> 4) as usize];
+                            p[1] = palette[(packed & 15) as usize];
+                        }
                     }
+                    if stats.rectangles == 0 {
+                        display.wait_for_vblank();
+                    }
+                    display.push_rect(
+                        Rect {
+                            x: (first * TW) as u16,
+                            y: (ty * TH + start_y) as u16,
+                            width: width as u16,
+                            height: height as u16,
+                        },
+                        &pixels[..width * height],
+                    );
+                    stats.rectangles += 1;
+                    stats.pixels += width * height;
                 }
-                if stats.rectangles == 0 {
-                    display.wait_for_vblank();
-                }
-                display.push_rect(
-                    Rect {
-                        x: (first * TW) as u16,
-                        y: (ty * TH) as u16,
-                        width: width as u16,
-                        height: TH as u16,
-                    },
-                    &pixels[..width * TH],
-                );
-                stats.rectangles += 1;
-                stats.pixels += width * TH;
             }
         }
         self.valid = true;
@@ -403,7 +420,7 @@ mod tests {
         let mut f = Frame::new();
         let mut out = Probe::default();
         assert_eq!(f.present(&mut out, DEFAULT_ACCENT).pixels, WIDTH * HEIGHT);
-        assert_eq!((out.waits, out.rects), (1, 30));
+        assert_eq!((out.waits, out.rects), (1, 60));
         assert_eq!(f.present(&mut out, DEFAULT_ACCENT), Stats::default());
         f.draw_iter([Pixel(Point::new(16, 8), Rgb565::from(RawU16::new(INK)))])
             .unwrap();
@@ -426,6 +443,12 @@ mod tests {
             })
         );
         assert_eq!(f.present(&mut out, GREEN).pixels, WIDTH * HEIGHT);
+        f.invalidate();
+        assert_eq!(f.present(&mut out, GREEN).pixels, WIDTH * HEIGHT);
+        f.begin_session();
+        assert!(f.canvas.iter().all(|&byte| byte == 0));
+        assert_eq!(f.present(&mut out, GREEN).pixels, WIDTH * HEIGHT);
+        assert_eq!(f.present(&mut out, GREEN).pixels, 0);
     }
 
     #[test]
