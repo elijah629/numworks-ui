@@ -82,3 +82,30 @@ its [BSD 3-Clause notice](LICENSE-BSD-3-CLAUSE).
 [template]: https://github.com/numworks/epsilon/tree/master/epsilon/external_apps/sample_rust
 
 [eadk]: https://github.com/elijah629/numworks-eadk
+
+## Nix USB upload
+
+The optional `nix/` helper is for calculator apps, not part of the Rust crate.
+Use a pinned GitHub input with `flake = false`, import the helper with your
+app's `pkgs`, and wire the artifact your existing build produces:
+
+```nix
+# In the app's per-system outputs:
+let usb = import (numworks-ui + "/nix") { inherit pkgs; }; in {
+  upload = usb.makeUpload "${appPackage}/my-app.nwa";
+  inherit (usb) doctor;
+}
+```
+
+That exposes the same commands in each app:
+
+```sh
+nix run .#upload -- --dry-run
+nix run .#doctor
+nix run .#upload -- -- another-app.nwa
+```
+
+A real upload replaces the calculator's external app set. Include the other
+`.nwa` files you want to keep. No firmware installation is involved. On
+NixOS, apps can export `import (numworks-ui + "/nix/nixos-usb.nix")` as
+`nixosModules.numworks-usb` to grant USB access to the logged-in local user.
