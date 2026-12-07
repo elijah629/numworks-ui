@@ -29,45 +29,16 @@ numworks_validate() {
   done
 }
 
-numworks_check_link() (
-  local scratch app
-  scratch=$(mktemp -d) || return
-  trap 'rm -rf -- "$scratch"' EXIT
-  for app in "$@"; do
-    case "$app" in
-      /*) ;;
-      *) app="./$app" ;;
-    esac
-    rm -f -- "$scratch/app.bin"
-    if ! nwlink nwa-bin "$app" "$scratch/app.bin" || [[ ! -s "$scratch/app.bin" ]]; then
-      printf 'Could not link %s. No apps were installed.\n' "$app" >&2
-      return 1
-    fi
-  done
-)
+numworks_apps() {
+  export -f numworks_doctor
+  python3 "$NUMWORKS_APP_SET" "$@"
+}
 
 numworks_upload() {
-  local dry_run="$1"
-  shift
-  numworks_validate "$@" || return
-  numworks_check_link "$@" || return
-  printf 'External app set (%s files):\n' "$#"
-  printf '  %s\n' "$@"
-  if [[ "$dry_run" == true ]]; then
-    echo 'Dry run: no USB access and no changes to the calculator.'
-    return 0
-  fi
-  echo 'Replacing the external app set; apps not listed will be removed.'
-  numworks_doctor || return
-  # The primary artifact is a store path. Prefix relative extras so nwlink never
-  # interprets a filename starting with a dash as a CLI option.
-  local app
-  local -a paths=()
-  for app in "$@"; do
-    case "$app" in
-      /*) paths+=("$app") ;;
-      *) paths+=("./$app") ;;
-    esac
-  done
-  nwlink install-nwa "${paths[@]}"
+  local dry_run="$1" replace_set="$2"
+  shift 2
+  local -a options=()
+  if [[ "$dry_run" == true ]]; then options+=(--dry-run); fi
+  if [[ "$replace_set" == true ]]; then options+=(--replace-set); fi
+  numworks_apps "${options[@]}" -- "$@"
 }

@@ -106,10 +106,22 @@ Nix file. Matching device dependencies reuse one build in the Nix store.
 nix build
 nix run .#doctor
 nix run .#install -- --dry-run
-nix run .#install -- -- another-app.nwa
+nix run .#install -- --list
+nix run .#install -- --replace-set --dry-run -- another-app.nwa
 ```
 
-Dry runs link each listed app locally without touching USB. A real install
-replaces the external app set; include the other `.nwa` files you want to keep.
+The official loader always transfers the entire external-app set. This installer
+records the last set sent from this computer, saves copies of the files, and
+replaces entries by their launcher names. A normal install resends the saved
+apps together with your new build. It cannot discover apps installed from
+another computer or via the web uploader. Keep a separate `NUMWORKS_PROFILE`
+for each calculator you use on the same computer.
+
+The first real install requires `--replace-set` plus every other app you want
+to preserve, after `--`. Preview it with `--dry-run`. After a successful transfer,
+`--list` shows the saved names. Use `--replace-set` again if you changed the
+calculator's app set outside this installer. A failed transfer does not replace
+the saved list. Dry runs link each listed app without touching USB or the list.
+
 On NixOS, import your app's `nixosModules.numworks-usb` if USB permissions are
 missing. The installer does not flash calculator firmware.
