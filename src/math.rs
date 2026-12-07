@@ -1,0 +1,800 @@
+//! Bounded math typesetting and caret geometry for fixed-size displays.
+use crate::theme as ui;
+pub trait MathCanvas: Copy {
+    fn fill(self, x: i32, y: i32, width: i32, height: i32, color: u16);
+    fn text_font(self, text: &str, x: i32, y: i32, fg: u16, bg: u16, small: bool);
+}
+
+pub type Id = u8;
+#[derive(Clone, Copy)]
+enum Kind {
+    Empty,
+    Text,
+    Row(Id, Id),
+    Fraction(Id, Id),
+    Power(Id, Id),
+    Group(Id),
+    Hidden(Id),
+    Root(Id),
+    Call(Id),
+}
+#[derive(Clone, Copy)]
+pub struct Node {
+    kind: Kind,
+    start: u8,
+    end: u8,
+    marker: u8,
+    pub width: i16,
+    pub up: i16,
+    pub down: i16,
+    small: bool,
+}
+const EMPTY: Node = Node {
+    kind: Kind::Empty,
+    start: 0,
+    end: 0,
+    marker: 0,
+    width: 8,
+    up: 7,
+    down: 7,
+    small: false,
+};
+pub struct Layout<'a> {
+    source: &'a str,
+    nodes: [Node; 240],
+    len: u8,
+    pos: usize,
+    selection: (u8, u8),
+    on_overflow: Option<fn()>,
+}
+impl<'a> Layout<'a> {
+    pub fn new(source: &'a str) -> Self {
+        let mut end = source.len().min(255);
+        while !source.is_char_boundary(end) {
+            end -= 1;
+        }
+        let source = &source[..end];
+        Self {
+            source,
+            nodes: [EMPTY; 240],
+            len: 1,
+            pos: 0,
+            selection: (0, 0),
+            on_overflow: None,
+        }
+    }
+    pub fn with_overflow(mut self, callback: fn()) -> Self {
+        self.on_overflow = Some(callback);
+        self
+    }
+    pub fn select(&mut self, start: u8, end: u8) {
+        self.selection = (start, end);
+    }
+    pub fn consumed(&self) -> usize {
+        self.pos
+    }
+    pub fn used_nodes(&self) -> usize {
+        self.len as usize
+    }
+    pub fn contains_fraction(&self) -> bool {
+        self.nodes[..self.used_nodes()]
+            .iter()
+            .any(|n| matches!(n.kind, Kind::Fraction(..)))
+    }
+    pub fn node_capacity(&self) -> usize {
+        self.nodes.len()
+    }
+    pub fn node(&self, id: Id) -> Node {
+        self.nodes.get(id as usize).copied().unwrap_or(EMPTY)
+    }
+    fn add(&mut self, n: Node) -> Id {
+        if self.len as usize >= self.nodes.len() {
+            // The reserved empty node is always valid and cannot reference itself.
+            // Ask the controller to return to firmware before any further input.
+            if let Some(fail) = self.on_overflow {
+                fail();
+            }
+            self.pos = self.source.len();
+            return 0;
+        }
+        let id = self.len;
+        self.nodes[id as usize] = n;
+        self.len += 1;
+        id
+    }
+    fn empty(&mut self) -> Id {
+        self.add(Node {
+            start: self.pos as u8,
+            end: self.pos as u8,
+            ..EMPTY
+        })
+    }
+    fn row(&mut self, a: Id, b: Id) -> Id {
+        let (x, y) = (self.node(a), self.node(b));
+        self.add(Node {
+            kind: Kind::Row(a, b),
+            start: x.start,
+            end: y.end,
+            width: x.width + y.width,
+            up: x.up.max(y.up),
+            down: x.down.max(y.down),
+            ..EMPTY
+        })
+    }
+    fn atom(&mut self, depth: u8) -> Id {
+        let start = self.pos;
+        if start == self.source.len()
+            || (depth > 0 && matches!(self.source.as_bytes()[start], b')' | b']' | b'}'))
+        {
+            return self.empty();
+        }
+        let c = self.source.as_bytes()[start];
+        if self.source[start..].starts_with("+/-") {
+            self.pos += 3;
+            return self.add(Node {
+                kind: Kind::Text,
+                start: start as u8,
+                end: self.pos as u8,
+                width: 9,
+                ..EMPTY
+            });
+        }
+        if ["<=", ">=", "!=", "->", "=>"]
+            .iter()
+            .any(|symbol| self.source[start..].starts_with(symbol))
+        {
+            self.pos += 2;
+            return self.add(Node {
+                kind: Kind::Text,
+                start: start as u8,
+                end: self.pos as u8,
+                width: 10,
+                ..EMPTY
+            });
+        }
+        self.pos += 1;
+        if !c.is_ascii() {
+            while !self.source.is_char_boundary(self.pos) {
+                self.pos += 1;
+            }
+        }
+        let cancel = c == b'~' && self.source.as_bytes().get(self.pos) == Some(&b'(');
+        if (matches!(c, b'(' | b'[' | b'{') || cancel) && depth < 12 {
+            if cancel {
+                self.pos += 1;
+            }
+            let a = self.expression(depth + 1);
+            if self
+                .source
+                .as_bytes()
+                .get(self.pos)
+                .is_some_and(|v| matches!(v, b')' | b']' | b'}'))
+            {
+                self.pos += 1;
+            }
+            let n = self.node(a);
+            return self.add(Node {
+                kind: Kind::Group(a),
+                start: start as u8,
+                end: self.pos as u8,
+                width: n.width + if cancel { 0 } else { 14 },
+                up: n.up,
+                down: n.down,
+                marker: c,
+                small: false,
+            });
+        }
+        if c.is_ascii_alphabetic() {
+            while self
+                .source
+                .as_bytes()
+                .get(self.pos)
+                .is_some_and(u8::is_ascii_alphabetic)
+            {
+                self.pos += 1;
+            }
+            if self.source.as_bytes().get(self.pos) == Some(&b'(') && depth < 12 {
+                let name_end = self.pos;
+                let group = self.atom(depth + 1);
+                let child = match self.node(group).kind {
+                    Kind::Group(a) => a,
+                    _ => group,
+                };
+                let n = self.node(child);
+                let root = &self.source[start..name_end] == "sqrt";
+                return self.add(Node {
+                    kind: if root {
+                        Kind::Root(child)
+                    } else {
+                        Kind::Call(child)
+                    },
+                    start: start as u8,
+                    end: self.pos as u8,
+                    marker: name_end as u8,
+                    width: n.width
+                        + if root {
+                            14
+                        } else {
+                            (name_end - start) as i16 * 7 + 14
+                        },
+                    up: n.up + if root { 3 } else { 0 },
+                    down: n.down,
+                    small: false,
+                });
+            }
+        } else if c.is_ascii_digit() || c == b'.' {
+            while self
+                .source
+                .as_bytes()
+                .get(self.pos)
+                .is_some_and(|c| c.is_ascii_digit() || *c == b'.')
+            {
+                self.pos += 1;
+            }
+        }
+        self.add(Node {
+            kind: Kind::Text,
+            start: start as u8,
+            end: self.pos as u8,
+            width: if &self.source[start..self.pos] == "infinity" {
+                12
+            } else {
+                (self.pos - start) as i16 * 7
+            },
+            ..EMPTY
+        })
+    }
+    fn hide_group(&mut self, id: Id) {
+        let n = self.node(id);
+        if let Kind::Group(a) = n.kind {
+            if n.marker == b'~' {
+                return;
+            }
+            let child = self.node(a);
+            self.nodes[id as usize] = Node {
+                kind: Kind::Hidden(a),
+                width: child.width,
+                up: child.up,
+                down: child.down,
+                ..n
+            };
+        }
+    }
+    pub fn closing(&self, n: Node) -> &'static str {
+        match self.source.as_bytes().get(n.end.saturating_sub(1) as usize) {
+            Some(b')') => ")",
+            Some(b']') => "]",
+            Some(b'}') => "}",
+            _ => match n.marker {
+                b'[' => "]",
+                b'{' => "}",
+                _ => ")",
+            },
+        }
+    }
+    pub fn compact(&mut self, id: Id) {
+        let mut n = self.node(id);
+        n.small = true;
+        match n.kind {
+            Kind::Text => {
+                let token = &self.source[n.start as usize..n.end as usize];
+                n.width = if token == "infinity" {
+                    12
+                } else if matches!(token, "<=" | ">=" | "!=" | "->" | "=>") {
+                    9
+                } else if token == "+/-" {
+                    7
+                } else {
+                    (n.end - n.start) as i16 * 5
+                };
+                n.up = 4;
+                n.down = 4;
+            }
+            Kind::Empty => {
+                n.width = 6;
+                n.up = 4;
+                n.down = 4;
+            }
+            Kind::Row(a, b) => {
+                self.compact(a);
+                self.compact(b);
+                let (x, y) = (self.node(a), self.node(b));
+                n.width = x.width + y.width;
+                n.up = x.up.max(y.up);
+                n.down = x.down.max(y.down);
+            }
+            Kind::Fraction(a, b) => {
+                self.compact(a);
+                self.compact(b);
+                let (x, y) = (self.node(a), self.node(b));
+                n.width = x.width.max(y.width) + 4;
+                n.up = x.up + x.down + 2;
+                n.down = y.up + y.down + 2;
+            }
+            Kind::Power(a, b) => {
+                self.compact(a);
+                self.compact(b);
+                let (x, y) = (self.node(a), self.node(b));
+                n.width = x.width + y.width;
+                n.up = x.up + y.up + y.down - 2;
+                n.down = x.down;
+            }
+            Kind::Group(a) | Kind::Hidden(a) | Kind::Root(a) | Kind::Call(a) => {
+                self.compact(a);
+                let c = self.node(a);
+                n.width = c.width
+                    + match n.kind {
+                        Kind::Hidden(_) => 0,
+                        Kind::Group(_) if n.marker == b'~' => 0,
+                        Kind::Root(_) => 10,
+                        Kind::Call(_) => (n.marker - n.start) as i16 * 5 + 10,
+                        _ => 10,
+                    };
+                n.up = c.up
+                    + if matches!(n.kind, Kind::Root(_)) {
+                        3
+                    } else {
+                        0
+                    };
+                n.down = c.down;
+            }
+        }
+        self.nodes[id as usize] = n;
+    }
+    fn operator(&mut self, operator: u8) -> Option<usize> {
+        let bytes = self.source.as_bytes();
+        let mut at = self.pos;
+        while bytes.get(at) == Some(&b' ') {
+            at += 1;
+        }
+        if bytes.get(at) != Some(&operator) {
+            return None;
+        }
+        self.pos = at + 1;
+        while bytes.get(self.pos) == Some(&b' ') {
+            self.pos += 1;
+        }
+        Some(at)
+    }
+
+    fn power(&mut self, depth: u8) -> Id {
+        let a = self.atom(depth);
+        let Some(marker) = self.operator(b'^') else {
+            return a;
+        };
+        let mut b = self.atom(depth);
+        if matches!(
+            self.source.as_bytes().get(self.node(b).start as usize),
+            Some(b'-' | b'+')
+        ) && self.pos < self.source.len()
+        {
+            let c = self.atom(depth);
+            b = self.row(b, c);
+        }
+        self.hide_group(b);
+        self.compact(b);
+        let (x, y) = (self.node(a), self.node(b));
+        self.add(Node {
+            kind: Kind::Power(a, b),
+            start: x.start,
+            end: y.end,
+            marker: marker as u8,
+            width: x.width + y.width,
+            up: x.up + y.up + y.down - 2,
+            down: x.down,
+            small: false,
+        })
+    }
+    fn fraction(&mut self, depth: u8) -> Id {
+        let mut a = self.power(depth);
+        while let Some(marker) = self.operator(b'/') {
+            let mut b = self.power(depth);
+            if matches!(
+                self.source.as_bytes().get(self.node(b).start as usize),
+                Some(b'-' | b'+')
+            ) && self.pos < self.source.len()
+            {
+                let c = self.power(depth);
+                b = self.row(b, c);
+            }
+            self.hide_group(a);
+            self.hide_group(b);
+            let (x, y) = (self.node(a), self.node(b));
+            a = self.add(Node {
+                kind: Kind::Fraction(a, b),
+                start: x.start,
+                end: y.end,
+                marker: marker as u8,
+                width: x.width.max(y.width) + 6,
+                up: x.up + x.down + 3,
+                down: y.up + y.down + 3,
+                small: false,
+            });
+        }
+        a
+    }
+    pub fn expression(&mut self, depth: u8) -> Id {
+        let mut root = None;
+        while self.pos < self.source.len()
+            && (depth == 0 || !matches!(self.source.as_bytes()[self.pos], b')' | b']' | b'}'))
+        {
+            let b = self.fraction(depth);
+            root = Some(match root {
+                Some(a) => self.row(a, b),
+                None => b,
+            });
+        }
+        root.unwrap_or_else(|| self.empty())
+    }
+    pub fn cursor(&self, id: Id, cursor: usize, x: i32, y: i32) -> (i32, i32) {
+        let n = self.node(id);
+        let w = n.width as i32;
+        let char_width = if n.small { 5 } else { 7 };
+        match n.kind {
+            Kind::Row(a, b) => {
+                if cursor < self.node(b).start as usize {
+                    self.cursor(a, cursor, x, y)
+                } else {
+                    self.cursor(b, cursor, x + self.node(a).width as i32, y)
+                }
+            }
+            Kind::Group(a) | Kind::Hidden(a) | Kind::Root(a) | Kind::Call(a) => {
+                if cursor <= n.start as usize {
+                    return (x, y);
+                }
+                if cursor >= n.end as usize {
+                    return (x + w, y);
+                }
+                let offset = match n.kind {
+                    Kind::Hidden(_) => 0,
+                    Kind::Root(_) => {
+                        if n.small {
+                            10
+                        } else {
+                            14
+                        }
+                    }
+                    Kind::Call(_) => (n.marker - n.start) as i32 * char_width + char_width,
+                    _ => char_width,
+                };
+                self.cursor(a, cursor, x + offset, y)
+            }
+            Kind::Fraction(a, b) => {
+                if cursor >= n.end as usize {
+                    return (x + w, y);
+                }
+                let child = if cursor <= n.marker as usize { a } else { b };
+                let c = self.node(child);
+                self.cursor(
+                    child,
+                    cursor,
+                    x + (w - c.width as i32) / 2,
+                    if child == a {
+                        y - 3 - c.down as i32
+                    } else {
+                        y + 3 + c.up as i32
+                    },
+                )
+            }
+            Kind::Power(a, b) => {
+                if cursor >= n.end as usize {
+                    return (x + w, y);
+                }
+                if cursor <= n.marker as usize {
+                    self.cursor(a, cursor, x, y)
+                } else {
+                    self.cursor(
+                        b,
+                        cursor,
+                        x + self.node(a).width as i32,
+                        y - self.node(a).up as i32 - self.node(b).down as i32 + 2,
+                    )
+                }
+            }
+            _ => (
+                x + cursor
+                    .saturating_sub(n.start as usize)
+                    .min((n.end - n.start) as usize) as i32
+                    * char_width,
+                y,
+            ),
+        }
+    }
+    fn inner_range(&self, id: Id) -> (usize, usize) {
+        let n = self.node(id);
+        match n.kind {
+            Kind::Group(a) | Kind::Hidden(a) | Kind::Root(a) | Kind::Call(a) => self.inner_range(a),
+            _ => (n.start as usize, n.end as usize),
+        }
+    }
+    pub fn vertical_region(&self, id: Id, cursor: usize, down: bool) -> Option<(usize, usize)> {
+        let n = self.node(id);
+        match n.kind {
+            Kind::Row(a, b) => self.vertical_region(
+                if cursor < self.node(b).start as usize {
+                    a
+                } else {
+                    b
+                },
+                cursor,
+                down,
+            ),
+            Kind::Group(a) | Kind::Hidden(a) | Kind::Root(a) | Kind::Call(a) => {
+                self.vertical_region(a, cursor, down)
+            }
+            Kind::Fraction(a, b) | Kind::Power(a, b) => {
+                if cursor >= n.end as usize {
+                    return (cursor == n.end as usize && matches!(n.kind, Kind::Fraction(..)))
+                        .then(|| self.inner_range(if down { b } else { a }));
+                }
+                let left = cursor <= n.marker as usize;
+                let child = if left { a } else { b };
+                if let Some(region) = self.vertical_region(child, cursor, down) {
+                    return Some(region);
+                }
+                let target = match (n.kind, left, down) {
+                    (Kind::Fraction(..), true, true) => b,
+                    (Kind::Fraction(..), false, false) => a,
+                    (Kind::Power(..), true, false) => b,
+                    (Kind::Power(..), false, true) => a,
+                    _ => return None,
+                };
+                Some(self.inner_range(target))
+            }
+            _ => None,
+        }
+    }
+    pub fn draw(&self, id: Id, x: i32, y: i32, p: impl MathCanvas, fg: u16, bg: u16) {
+        let n = self.node(id);
+        let w = n.width as i32;
+        let char_width = if n.small { 5 } else { 7 };
+        let selected = self.selection.0 < self.selection.1
+            && n.start >= self.selection.0
+            && n.end <= self.selection.1;
+        let bg = if selected {
+            p.fill(x, y - n.up as i32, w, (n.up + n.down) as i32, ui::BLUE);
+            ui::BLUE
+        } else {
+            bg
+        };
+        match n.kind {
+            Kind::Row(a, b) => {
+                self.draw(a, x, y, p, fg, bg);
+                self.draw(b, x + self.node(a).width as i32, y, p, fg, bg);
+            }
+            Kind::Fraction(a, b) => {
+                self.draw(
+                    a,
+                    x + (w - self.node(a).width as i32) / 2,
+                    y - 3 - self.node(a).down as i32,
+                    p,
+                    fg,
+                    bg,
+                );
+                p.fill(x, y, w, 1, fg);
+                self.draw(
+                    b,
+                    x + (w - self.node(b).width as i32) / 2,
+                    y + 3 + self.node(b).up as i32,
+                    p,
+                    fg,
+                    bg,
+                );
+            }
+            Kind::Power(a, b) => {
+                self.draw(a, x, y, p, fg, bg);
+                self.draw(
+                    b,
+                    x + self.node(a).width as i32,
+                    y - self.node(a).up as i32 - self.node(b).down as i32 + 2,
+                    p,
+                    fg,
+                    bg,
+                );
+            }
+            Kind::Group(a) if n.marker == b'~' => {
+                self.draw(a, x, y, p, fg, bg);
+                let step = w.max(1);
+                for dx in 0..w {
+                    p.fill(
+                        x + dx,
+                        y + n.down as i32 - 1 - dx * (n.down + n.up - 1) as i32 / step,
+                        1,
+                        1,
+                        ui::RED,
+                    );
+                }
+            }
+            Kind::Group(a) => {
+                let left = match n.marker {
+                    b'[' => "[",
+                    b'{' => "{",
+                    _ => "(",
+                };
+                let right = self.closing(n);
+                p.text_font(left, x, y - if n.small { 4 } else { 7 }, fg, bg, n.small);
+                self.draw(a, x + char_width, y, p, fg, bg);
+                p.text_font(
+                    right,
+                    x + w - char_width,
+                    y - if n.small { 4 } else { 7 },
+                    fg,
+                    bg,
+                    n.small,
+                );
+            }
+            Kind::Hidden(a) => self.draw(a, x, y, p, fg, bg),
+            Kind::Root(a) => {
+                let top = y - n.up as i32;
+                p.fill(x + 10, top, w - 10, 1, fg);
+                p.fill(x + 10, top, 1, n.up as i32 + 4, fg);
+                p.fill(x + 7, y + 3, 3, 1, fg);
+                p.fill(x + 4, y, 3, 1, fg);
+                self.draw(a, x + if n.small { 10 } else { 14 }, y, p, fg, bg);
+            }
+            Kind::Call(a) => {
+                p.text_font(
+                    &self.source[n.start as usize..n.marker as usize],
+                    x,
+                    y - if n.small { 4 } else { 7 },
+                    fg,
+                    bg,
+                    n.small,
+                );
+                let offset = (n.marker - n.start) as i32 * char_width;
+                p.text_font(
+                    "(",
+                    x + offset,
+                    y - if n.small { 4 } else { 7 },
+                    fg,
+                    bg,
+                    n.small,
+                );
+                self.draw(a, x + offset + char_width, y, p, fg, bg);
+                p.text_font(
+                    ")",
+                    x + w - char_width,
+                    y - if n.small { 4 } else { 7 },
+                    fg,
+                    bg,
+                    n.small,
+                );
+            }
+            Kind::Text => {
+                let text = &self.source[n.start as usize..n.end as usize];
+                if text == "+/-" {
+                    let center = x + char_width / 2;
+                    p.fill(x + 1, y - 4, char_width - 2, 1, fg);
+                    p.fill(center, y - 6, 1, 5, fg);
+                    p.fill(x + 1, y + 3, char_width - 2, 1, fg);
+                } else if text == "infinity" {
+                    for (dx, dy) in [
+                        (0, 0),
+                        (1, -1),
+                        (2, -2),
+                        (3, -2),
+                        (4, -1),
+                        (5, 0),
+                        (6, 1),
+                        (7, 2),
+                        (8, 2),
+                        (9, 1),
+                        (10, 0),
+                        (9, -1),
+                        (8, -2),
+                        (7, -2),
+                        (6, -1),
+                        (4, 1),
+                        (3, 2),
+                        (2, 2),
+                        (1, 1),
+                    ] {
+                        p.fill(x + dx, y + dy, 1, 1, fg);
+                    }
+                } else if matches!(text, "<=" | ">=" | "!=" | "->" | "=>") {
+                    let width = w.min(10);
+                    if matches!(text, "->" | "=>" | "!=") {
+                        p.fill(x + 1, y, width - 2, 1, fg);
+                        if text != "->" {
+                            p.fill(x + 1, y - 2, width - 2, 1, fg);
+                        }
+                        for step in 0..4 {
+                            if text == "!=" {
+                                p.fill(x + 2 + step, y + 2 - step * 2, 1, 2, fg);
+                            } else {
+                                p.fill(x + width - 1 - step, y - step, 1, 1, fg);
+                                p.fill(x + width - 1 - step, y + step, 1, 1, fg);
+                            }
+                        }
+                    } else {
+                        let left = text == "<=";
+                        for step in 0..4 {
+                            let px = if left {
+                                x + 1 + step
+                            } else {
+                                x + width - 2 - step
+                            };
+                            p.fill(px, y - 2 - step, 1, 1, fg);
+                            p.fill(px, y - 2 + step, 1, 1, fg);
+                        }
+                        p.fill(x + 1, y + 3, width - 2, 1, fg);
+                    }
+                } else if text == "pi" {
+                    let top = y - if n.small { 4 } else { 6 };
+                    let h = if n.small { 7 } else { 11 };
+                    p.fill(x, top, char_width * 2 - 2, 1, fg);
+                    p.fill(x + 2, top, 1, h, fg);
+                    p.fill(x + char_width, top, 1, h, fg);
+                } else if text == "*" {
+                    for d in 0..5 {
+                        p.fill(x + 1 + d, y - 4 + d, 1, 1, fg);
+                        p.fill(x + 5 - d, y - 4 + d, 1, 1, fg);
+                    }
+                } else {
+                    p.text_font(text, x, y - if n.small { 4 } else { 7 }, fg, bg, n.small);
+                }
+            }
+            Kind::Empty => {
+                p.fill(x, y - 5, 7, 1, ui::MUTED);
+                p.fill(x, y + 5, 7, 1, ui::MUTED);
+                p.fill(x, y - 5, 1, 10, ui::MUTED);
+                p.fill(x + 6, y - 5, 1, 10, ui::MUTED);
+            }
+        }
+    }
+}
+
+use crate::editor::Editor;
+
+#[derive(Clone, Copy)]
+pub struct FieldBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+/// Draw a math editor into a clipped app-provided canvas.
+pub fn draw_editor(
+    editor: &Editor,
+    p: impl MathCanvas,
+    bounds: FieldBounds,
+    active: bool,
+    accent: u16,
+    on_overflow: fn(),
+) {
+    let FieldBounds {
+        x,
+        y,
+        width,
+        height,
+    } = bounds;
+    let mut layout = Layout::new(editor.text.as_str()).with_overflow(on_overflow);
+    let root = layout.expression(0);
+    if active {
+        let (a, b) = editor.selection();
+        layout.select(a as u8, b as u8);
+    }
+    let (cx, cy) = layout.cursor(root, editor.cursor, 0, 0);
+    let selected = editor.replace;
+    let bg = if active && selected {
+        ui::BLUE
+    } else {
+        ui::SURFACE
+    };
+    p.fill(x, y, width, height, bg);
+    let shift = (cx - (width - 15)).max(0);
+    // Follow the caret vertically as well as horizontally; deep fractions remain editable.
+    let base = y + height / 2;
+    let dy = if cy + base + 8 > y + height {
+        y + height - 8 - (cy + base)
+    } else if cy + base - 8 < y {
+        y + 8 - (cy + base)
+    } else {
+        0
+    };
+    layout.draw(root, x + 5 - shift, base + dy, p, ui::INK, bg);
+    if active && !selected {
+        p.fill(x + 5 + cx - shift, base + cy + dy - 8, 1, 16, accent);
+    }
+    // The source line also marks selection, including hidden structural bytes.
+}
