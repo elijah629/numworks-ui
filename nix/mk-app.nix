@@ -19,6 +19,7 @@ let
       lockFile = self + "/Cargo.lock";
       dependencies = if sharedDeps then device.forLock lockFile else {
         cargoDeps = pkgs.rustPlatform.importCargoLock { inherit lockFile; allowBuiltinFetchGit = true; };
+        prePatch = "";
         preBuild = "";
       };
       mkDevicePackage =
@@ -36,7 +37,7 @@ let
           inherit pname src checkPhase postInstall;
           inherit (manifest.package) version;
           nativeBuildInputs = [ device.rust pkgs.rustPlatform.cargoSetupHook ];
-          inherit (dependencies) cargoDeps preBuild;
+          inherit (dependencies) cargoDeps prePatch preBuild;
           dontFixup = true;
           buildPhase = ''
             runHook preBuild

@@ -40,6 +40,15 @@ let
       (externalPackages lockFile);
     in {
       cargoDeps = vendor lockFile;
+      # Nixpkgs freshly copies vendored sources even though their content is
+      # immutable. Match the Nix store epoch so Cargo can reuse archived
+      # build-script fingerprints. Later patches still get newer mtimes.
+      prePatch = pkgs.lib.optionalString compatible ''
+        case "$cargoDepsCopy" in
+          "$NIX_BUILD_TOP"/*) find "$cargoDepsCopy" -type f -exec touch -d @1 -- {} + ;;
+          *) echo "Refusing to normalize source timestamps outside the build tree" >&2; exit 1 ;;
+        esac
+      '';
       # The shared output is immutable. Cargo writes into a copy and still
       # verifies the compiler, profile, features, and dependency fingerprints.
       preBuild = pkgs.lib.optionalString compatible ''
