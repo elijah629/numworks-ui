@@ -150,3 +150,27 @@ the saved list. Dry runs link each listed app without touching USB or the list.
 
 On NixOS, import your app's `nixosModules.numworks-usb` if USB permissions are
 missing. The installer does not flash calculator firmware.
+
+### Custom screens
+
+A screen does not need a header, footer, or menu. Start with a pixel
+rectangle and split it with `widgets::Bounds`, or use `layout::Grid`
+for things like keypads, timelines, and dashboards. Cells can span multiple
+rows or columns. A component can be a `layout::View` or a plain draw closure.
+Use the same rectangles for drawing and `widgets::move_focus` so navigation
+matches the screen.
+
+```rust
+use numworks_ui::{layout::Grid, widgets::Bounds, Surface};
+
+fn draw_preview(surface: &mut impl Surface) {
+    let (preview, controls) = Bounds::new(0, 0, 320, 240).split_bottom(44, 4);
+    preview.fill(surface, 0x0000);
+    let grid = Grid::new(controls, 2, 1, 4);
+    grid.paint(surface, 0, 0, |s: &mut _, cell: Bounds| cell.fill(s, 0x07e0));
+    grid.paint(surface, 1, 0, |s: &mut _, cell: Bounds| cell.fill(s, 0xf800));
+}
+```
+
+No runtime owns the screen. Your app decides when to draw, which rectangles
+to repaint, and which view handles a key.

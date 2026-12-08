@@ -6,6 +6,7 @@
 pub mod components;
 pub mod editor;
 pub mod icons;
+pub mod layout;
 pub mod math;
 pub mod selection;
 pub mod text;
