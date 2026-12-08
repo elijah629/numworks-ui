@@ -73,11 +73,23 @@ Use ordinary embedded-graphics shapes and text with the same frame. The
 entry, including stacked fractions, powers, radicals, and a cursor that
 follows the expression.
 
+## Compose your own layouts
+
+Use `widgets::Bounds` to divide any region into rows, columns or a sidebar.
+Draw buttons, toggles and meters into those bounds, or use the same geometry
+to lay out a custom component such as a graph or triangle. `widgets::move_focus`
+uses the actual rectangles, so directional keys can navigate two-dimensional
+layouts and skip disabled targets.
+
+Selection and widgets work with the smallest feature set and do not own the
+event loop, allocate memory, or register any global components. Optimized
+device builds can discard the controls the app never calls.
+
 ## Features
 
 | Feature | What it adds |
 | --- | --- |
-| No optional features | Themes, screen helpers, menu focus, key icons, and math editing with your own drawing surface. |
+| No optional features | Themes, layout, buttons, toggles, meters, menu and spatial focus, key icons, and math editing with your own drawing surface. |
 | `graphics` | A frame that works as an RGB565 `DrawTarget`, plus embedded-layout for composing views. |
 | `eadk` | The graphics feature plus a public EADK dependency, pinned for native ARM only. Pass its `Epsilon` handle directly to `Frame::present`. |
 

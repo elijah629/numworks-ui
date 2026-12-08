@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! Reusable, allocation-free skin, drawing primitives and math input for NumWorks.
+//! Allocation-free controls, layout, drawing primitives and math input for NumWorks.
 //! The app supplies a drawing surface and owns hardware, routes, and solvers.
 pub mod components;
 pub mod editor;
@@ -10,6 +10,7 @@ pub mod math;
 pub mod selection;
 pub mod text;
 pub mod theme;
+pub mod widgets;
 
 pub trait Surface {
     fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, color: u16);
