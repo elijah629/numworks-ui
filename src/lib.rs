@@ -2,11 +2,12 @@
 #![forbid(unsafe_code)]
 
 //! Reusable, allocation-free skin, drawing primitives and math input for NumWorks.
-//! The app supplies a drawing surface and owns hardware, navigation, and solvers.
+//! The app supplies a drawing surface and owns hardware, routes, and solvers.
 pub mod components;
 pub mod editor;
 pub mod icons;
 pub mod math;
+pub mod selection;
 pub mod text;
 pub mod theme;
 

@@ -39,21 +39,34 @@ labels the keys printed on the calculator:
 use numworks_ui::{
     components::{header, key_footer, menu_row},
     icons::KeyGlyph,
+    selection::{Action, Selection, Update},
     theme::DEFAULT_ACCENT,
     Surface,
 };
 
-fn draw_notebook(screen: &mut impl Surface) {
+const NOTEBOOKS: [&str; 2] = ["Field notes", "Sketchbook"];
+
+fn draw_notebook(screen: &mut impl Surface, menu: &Selection) {
     header(screen, "Notebook", "Recent pages");
-    menu_row(screen, 0, "Field notes", true, DEFAULT_ACCENT);
-    menu_row(screen, 1, "Sketchbook", false, DEFAULT_ACCENT);
+    for (row, name) in NOTEBOOKS.iter().enumerate() {
+        menu_row(screen, row, name, menu.focused() == Some(row), DEFAULT_ACCENT);
+    }
     key_footer(
         screen,
         "",
         &[(KeyGlyph::Dpad, "Move"), (KeyGlyph::Ok, "Open")],
     );
 }
+
+fn on_key(menu: &mut Selection, event: u16) -> Update {
+    Action::from_event(event).map_or(Update::None, |action| menu.apply(action))
+}
 ```
+
+Start with `Selection::new(NOTEBOOKS.len())`. Redraw only the old and new
+rows on `Update::FocusChanged`; open the selected notebook on
+`Update::Activated`. If you scan the keyboard instead of polling Epsilon
+events, pass newly pressed bits to `Action::from_pressed`.
 
 Use ordinary embedded-graphics shapes and text with the same frame. The
 `editor` and `math` modules add fixed-size text editing and visual math
@@ -64,7 +77,7 @@ follows the expression.
 
 | Feature | What it adds |
 | --- | --- |
-| No optional features | Themes, screen helpers, key icons, and math editing with your own drawing surface. |
+| No optional features | Themes, screen helpers, menu focus, key icons, and math editing with your own drawing surface. |
 | `graphics` | A frame that works as an RGB565 `DrawTarget`, plus embedded-layout for composing views. |
 | `eadk` | The graphics feature plus a public EADK dependency, pinned for native ARM only. Pass its `Epsilon` handle directly to `Frame::present`. |
 
