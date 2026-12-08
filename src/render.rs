@@ -94,9 +94,25 @@ impl Frame {
         *p = (*p & !(15 << shift)) | (c << shift);
     }
 
+    /// An embedded-graphics target for images and other literal RGB565 input.
+    ///
+    /// Unlike drawing directly into the frame, this view does not interpret
+    /// RGB565 value `0x0001` as the theme's logical accent. All colors still
+    /// quantize to the frame palette.
+    pub fn rgb565(&mut self) -> impl DrawTarget<Color = Rgb565, Error = Infallible> + '_ {
+        LiteralRgb565(self)
+    }
+
     fn color(c: u16) -> u8 {
+        if c == ACCENT {
+            ACCENT_SLOT as u8
+        } else {
+            Self::literal_color(c)
+        }
+    }
+
+    fn literal_color(c: u16) -> u8 {
         match c {
-            ACCENT => ACCENT_SLOT as u8,
             BG => 0,
             SURFACE => 1,
             NAVY => 2,
@@ -330,6 +346,55 @@ impl DrawTarget for Frame {
     }
 }
 
+// Preserve the documented theme token when drawing directly into Frame,
+// while allowing actual image pixels with the same numeric value.
+struct LiteralRgb565<'a>(&'a mut Frame);
+
+impl LiteralRgb565<'_> {
+    fn disambiguate(color: Rgb565) -> Rgb565 {
+        if RawU16::from(color).into_inner() == ACCENT {
+            Rgb565::from(RawU16::new(PALETTE[Frame::literal_color(ACCENT) as usize]))
+        } else {
+            color
+        }
+    }
+}
+
+impl OriginDimensions for LiteralRgb565<'_> {
+    fn size(&self) -> Size {
+        self.0.size()
+    }
+}
+
+impl DrawTarget for LiteralRgb565<'_> {
+    type Color = Rgb565;
+    type Error = Infallible;
+
+    fn draw_iter<I: IntoIterator<Item = Pixel<Rgb565>>>(
+        &mut self,
+        pixels: I,
+    ) -> Result<(), Infallible> {
+        self.0.draw_iter(
+            pixels
+                .into_iter()
+                .map(|Pixel(p, c)| Pixel(p, Self::disambiguate(c))),
+        )
+    }
+
+    fn fill_solid(&mut self, area: &Rectangle, color: Rgb565) -> Result<(), Infallible> {
+        self.0.fill_solid(area, Self::disambiguate(color))
+    }
+
+    fn fill_contiguous<I: IntoIterator<Item = Rgb565>>(
+        &mut self,
+        area: &Rectangle,
+        colors: I,
+    ) -> Result<(), Infallible> {
+        self.0
+            .fill_contiguous(area, colors.into_iter().map(Self::disambiguate))
+    }
+}
+
 impl crate::Surface for Frame {
     fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: u16) {
         let _ = self.fill_solid(
@@ -413,6 +478,30 @@ mod tests {
             self.first.get_or_insert(r);
             self.rects += 1;
         }
+    }
+
+    #[test]
+    fn literal_rgb565_and_logical_accents_stay_distinct() {
+        let mut f = Frame::new();
+        let token = Rgb565::from(RawU16::new(ACCENT));
+        crate::Surface::fill(&mut f, 0, 0, 1, 1, ACCENT);
+        // Existing embedded-graphics drawing code can still use theme tokens.
+        f.draw_iter([Pixel(Point::new(1, 0), token)]).unwrap();
+        {
+            let mut rgb = f.rgb565();
+            rgb.draw_iter([Pixel(Point::new(2, 0), token)]).unwrap();
+            rgb.fill_solid(&Rectangle::new(Point::new(3, 0), Size::new(1, 1)), token)
+                .unwrap();
+            rgb.fill_contiguous(
+                &Rectangle::new(Point::new(4, 0), Size::new(2, 1)),
+                [token, token],
+            )
+            .unwrap();
+        }
+        assert_eq!(f.canvas[0], ACCENT_SLOT as u8 * 17);
+        assert_ne!(Frame::literal_color(ACCENT), ACCENT_SLOT as u8);
+        assert_eq!(f.canvas[1], Frame::literal_color(ACCENT) * 17);
+        assert_eq!(f.canvas[2], f.canvas[1]);
     }
 
     #[test]
