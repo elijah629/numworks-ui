@@ -116,11 +116,10 @@ impl Editor {
         {
             start = self.cursor - 2;
         }
-        if matches!(bytes[start], b'(' | b'[' | b'{')
-            && bytes
-                .get(end)
-                .is_some_and(|c| matches!(c, b')' | b']' | b'}'))
-        {
+        if matches!(
+            (bytes[start], bytes.get(end).copied()),
+            (b'(', Some(b')')) | (b'[', Some(b']')) | (b'{', Some(b'}'))
+        ) {
             end += 1;
             if bytes.get(start..start + 5) == Some(b"()/()") {
                 self.anchor = Some(start);
@@ -363,5 +362,30 @@ pub fn decimal_key(event: u16) -> Option<DecimalKey> {
             [b @ b'0'..=b'9'] => Some(Digit(*b - b'0')),
             _ => None,
         }),
+    }
+}
+
+#[cfg(test)]
+mod delimiter_tests {
+    use super::Editor;
+
+    #[test]
+    fn backspace_only_removes_both_matching_delimiters() {
+        for (input, cursor, expected) in [
+            ("(]", 1, "]"),
+            ("[}", 1, "}"),
+            ("{)", 1, ")"),
+            ("()", 1, ""),
+            ("[]", 1, ""),
+            ("{}", 1, ""),
+            ("x^()", 3, "x"),
+            ("()/()", 1, ""),
+        ] {
+            let mut editor = Editor::new(input);
+            editor.replace = false;
+            editor.cursor = cursor;
+            editor.backspace();
+            assert_eq!(editor.text.as_str(), expected, "{input}");
+        }
     }
 }
