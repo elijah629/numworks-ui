@@ -113,6 +113,8 @@ enum Kind {
     Hidden(Id),
     Root(Id),
     Call(Id),
+    Matrix(Id),
+    GridLink(Id, Id),
 }
 #[derive(Clone, Copy)]
 pub struct Node {
@@ -217,12 +219,113 @@ impl<'a> Layout<'a> {
             ..EMPTY
         })
     }
+    fn matrix(&mut self, depth: u8) -> Option<Id> {
+        const LIMIT: usize = 6;
+        const COLUMN_GAP: i16 = 8;
+        const ROW_GAP: i16 = 4;
+        let start = self.pos;
+        self.pos += 1;
+        let mut grid = [[0; LIMIT]; LIMIT];
+        let mut widths = [0; LIMIT];
+        let mut heights = [(0, 0); LIMIT];
+        let mut rows = 0;
+        let mut cols = 0;
+        let mut total_height = 0;
+        loop {
+            if rows == LIMIT || self.source.as_bytes().get(self.pos) != Some(&b'[') {
+                return None;
+            }
+            self.pos += 1;
+            let mut c = 0;
+            loop {
+                if c == LIMIT { return None; }
+                let begin = self.pos;
+                let cell = self.expression_until(depth + 1, true);
+                if self.pos == begin { return None; }
+                grid[rows][c] = cell;
+                let n = self.node(cell);
+                widths[c] = widths[c].max(n.width);
+                heights[rows].0 = heights[rows].0.max(n.up);
+                heights[rows].1 = heights[rows].1.max(n.down);
+                c += 1;
+                match self.source.as_bytes().get(self.pos) {
+                    Some(b',') => self.pos += 1,
+                    Some(b']') => { self.pos += 1; break; }
+                    _ => return None,
+                }
+            }
+            if rows > 0 && cols != c { return None; }
+            cols = c;
+            total_height += heights[rows].0 + heights[rows].1 + ROW_GAP;
+            rows += 1;
+            match self.source.as_bytes().get(self.pos) {
+                Some(b',') => self.pos += 1,
+                Some(b']') => { self.pos += 1; break; }
+                _ => return None,
+            }
+        }
+        // Rows and cells reuse the normal node pool; no second layout buffer.
+        let mut first_row = 0;
+        for r in (0..rows).rev() {
+            let mut first_cell = 0;
+            for c in (0..cols).rev() {
+                first_cell = self.add(Node {
+                    kind: Kind::GridLink(grid[r][c], first_cell),
+                    width: widths[c] + COLUMN_GAP,
+                    ..EMPTY
+                });
+            }
+            first_row = self.add(Node {
+                kind: Kind::GridLink(first_cell, first_row),
+                up: heights[r].0,
+                down: heights[r].1 + ROW_GAP,
+                ..EMPTY
+            });
+        }
+        Some(self.add(Node {
+            kind: Kind::Matrix(first_row),
+            start: start as u8,
+            end: self.pos as u8,
+            width: widths[..cols].iter().sum::<i16>() + (cols as i16 - 1) * COLUMN_GAP + 14,
+            up: total_height / 2,
+            down: total_height - total_height / 2,
+            marker: b'[',
+            ..EMPTY
+        }))
+    }
+
+    fn matrix_cells(&self, mut row: Id, x: i32, mut top: i32, mut visit: impl FnMut(Id, i32, i32)) {
+        while let Kind::GridLink(mut cell, next_row) = self.node(row).kind {
+            let r = self.node(row);
+            let y = top + i32::from(r.up) + 1;
+            let mut left = x + 7;
+            while let Kind::GridLink(value, next_cell) = self.node(cell).kind {
+                let w = self.node(cell).width;
+                visit(value, left + i32::from(w - 8 - self.node(value).width) / 2, y);
+                left += i32::from(w);
+                cell = next_cell;
+            }
+            top += i32::from(r.up + r.down);
+            row = next_row;
+        }
+    }
+
     fn atom(&mut self, depth: u8) -> Id {
         let start = self.pos;
         if start == self.source.len()
             || (depth > 0 && matches!(self.source.as_bytes()[start], b')' | b']' | b'}'))
         {
             return self.empty();
+        }
+        if depth < 10 && self.source[start..].starts_with("[[")
+            && self.source.as_bytes().get(start + 2) != Some(&b'[')
+        {
+            let saved_len = self.len;
+            if let Some(matrix) = self.matrix(depth) {
+                return matrix;
+            }
+            self.pos = start;
+            self.len = saved_len;
         }
         let c = self.source.as_bytes()[start];
         if self.source[start..].starts_with("+/-") {
@@ -401,6 +504,7 @@ impl<'a> Layout<'a> {
         let mut n = self.node(id);
         n.small = true;
         match n.kind {
+            Kind::Matrix(_) | Kind::GridLink(..) => return,
             Kind::Text => {
                 let token = &self.source[n.start as usize..n.end as usize];
                 n.width = text_width(token, true);
@@ -535,10 +639,16 @@ impl<'a> Layout<'a> {
         a
     }
     pub fn expression(&mut self, depth: u8) -> Id {
+        self.expression_until(depth, false)
+    }
+
+    fn expression_until(&mut self, depth: u8, comma: bool) -> Id {
         let mut root = None;
-        while self.pos < self.source.len()
-            && (depth == 0 || !matches!(self.source.as_bytes()[self.pos], b')' | b']' | b'}'))
-        {
+        while self.pos < self.source.len() {
+            let byte = self.source.as_bytes()[self.pos];
+            if (depth > 0 && matches!(byte, b')' | b']' | b'}')) || (comma && byte == b',') {
+                break;
+            }
             let b = self.fraction(depth);
             root = Some(match root {
                 Some(a) => self.row(a, b),
@@ -607,6 +717,26 @@ impl<'a> Layout<'a> {
                     )
                 }
             }
+            Kind::Matrix(rows) => {
+                if cursor <= n.start as usize { return (x, y); }
+                if cursor >= n.end as usize { return (x + w, y); }
+                let mut located = None;
+                let mut distance = usize::MAX;
+                self.matrix_cells(rows, x, y - i32::from(n.up), |cell, cx, cy| {
+                    let m = self.node(cell);
+                    let delta = cursor.saturating_sub(m.end as usize)
+                        + (m.start as usize).saturating_sub(cursor);
+                    if delta < distance {
+                        distance = delta;
+                        located = Some((cell, cx, cy));
+                    }
+                });
+                match located {
+                    Some((cell, cx, cy)) => self.cursor(cell, cursor, cx, cy),
+                    None => (x, y),
+                }
+            }
+            Kind::GridLink(..) => (x, y),
             Kind::Text => {
                 let source = &self.source[n.start as usize..n.end as usize];
                 let local = cursor.saturating_sub(n.start as usize).min(source.len());
@@ -874,6 +1004,14 @@ impl<'a> Layout<'a> {
                 self.draw(a, x + offset + char_width, y, p, fg, bg);
                 self.delimiter(p, ")", x + w - char_width, y, n, fg, bg);
             }
+            Kind::Matrix(rows) => {
+                self.delimiter(p, "[", x, y, n, fg, bg);
+                self.matrix_cells(rows, x, y - i32::from(n.up), |cell, cx, cy| {
+                    self.draw(cell, cx, cy, p, fg, bg);
+                });
+                self.delimiter(p, "]", x + w - char_width, y, n, fg, bg);
+            }
+            Kind::GridLink(..) => {}
             Kind::Text => {
                 let text = &self.source[n.start as usize..n.end as usize];
                 if text == "+/-" {
@@ -1180,6 +1318,23 @@ mod geometry_tests {
         read.paint(Pixels(&pixels_read), (4, 60), (ui::INK, ui::BG));
         edit.paint(Pixels(&pixels_edit), (4, 60), (ui::INK, ui::BG));
         assert_eq!(pixels_read.into_inner(), pixels_edit.into_inner());
+    }
+
+    #[test]
+    fn matrix_literals_render_as_stacked_cells_in_readonly_and_editor_geometry() {
+        let source = "[[1,2],[3,4]]+[[0,1],[2,3]]";
+        let view = MathView::prepare(source, MathSize::Normal, || {});
+        assert!(view.metrics().height() >= 36);
+        let first = view.caret(2);
+        let below = view.caret(8);
+        assert_eq!(first.0, below.0);
+        assert!(below.1 > first.1);
+        let pixels = RefCell::new([[false; 128]; 120]);
+        view.paint(Pixels(&pixels), (4, 60), (ui::INK, ui::BG));
+        assert!(pixels.borrow()[60][5], "matrix left bracket spans both rows");
+        let mut layout = Layout::new("[[1,2],[3]]");
+        let root = layout.expression(0);
+        assert!(!matches!(layout.node(root).kind, Kind::Matrix(_)));
     }
 
     #[test]
