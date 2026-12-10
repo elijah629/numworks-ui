@@ -41,8 +41,9 @@ mod tests {
         assert!(insert_event(&mut editor, 42));
         assert!(insert_event(&mut editor, 40));
         assert!(insert_event(&mut editor, 43));
-        assert_eq!(editor.text.as_str(), "1/(2)");
-        let mut layout = Layout::new(editor.text.as_str());
+        assert_eq!(editor.source().as_str(), "1/(2)");
+        let source = editor.source();
+        let mut layout = Layout::new(source.as_str());
         let root = layout.expression(0);
         assert!(layout.node(root).up > 7);
         assert_ne!(layout.cursor(root, 1, 0, 0), layout.cursor(root, 4, 0, 0));
@@ -59,6 +60,7 @@ mod tests {
 }
 
 pub mod display;
+pub mod draft;
 #[cfg(feature = "graphics")]
 pub mod render;
 #[cfg(feature = "graphics")]

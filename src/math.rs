@@ -913,7 +913,8 @@ pub fn draw_editor(
         width,
         height,
     } = bounds;
-    let mut layout = Layout::new(editor.text.as_str()).with_overflow(on_overflow);
+    let source = editor.source();
+    let mut layout = Layout::new(source.as_str()).with_overflow(on_overflow);
     let root = layout.expression(0);
     if active {
         let (a, b) = editor.selection();

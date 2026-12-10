@@ -1,149 +1,158 @@
-pub use crate::text::{Text, INPUT_LIMIT};
+pub use crate::{
+    draft::Draft,
+    text::{Text, INPUT_LIMIT},
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Editor {
-    pub text: Text<INPUT_LIMIT>,
+    draft: Draft,
+    // Projected offsets are exposed to the legacy layout/solver adapters.
     pub cursor: usize,
     pub replace: bool,
     pub anchor: Option<usize>,
 }
+
 impl Editor {
     pub fn new(initial: &str) -> Self {
-        // Internal source uses ASCII spellings for mathematical symbols.
-        let mut text = Text::new();
-        for c in initial.bytes().filter(u8::is_ascii) {
-            let _ = core::fmt::Write::write_char(&mut text, c as char);
-        }
+        Self::from_draft(Draft::import(initial))
+    }
+
+    pub fn from_draft(draft: Draft) -> Self {
         Self {
-            cursor: text.len(),
-            text,
+            cursor: draft.source_offset(draft.len()),
+            draft,
             replace: true,
             anchor: None,
         }
     }
-    pub fn normalize(&mut self) {
-        if !self.text.as_str().is_ascii() {
-            self.text = Self::new(self.text.as_str()).text;
-        }
-        self.cursor = self.cursor.min(self.text.len());
-        self.anchor = self.anchor.map(|a| a.min(self.text.len()));
-    }
-    pub fn selection(&self) -> (usize, usize) {
-        let cursor = self.cursor.min(self.text.len());
 
+    pub fn draft(&self) -> Draft {
+        self.draft
+    }
+
+    pub fn source(&self) -> Text<INPUT_LIMIT> {
+        self.draft.source()
+    }
+
+    pub fn normalize(&mut self) {
+        self.cursor = self.draft.source_offset(self.draft.boundary(self.cursor));
+        self.anchor = self
+            .anchor
+            .map(|a| self.draft.source_offset(self.draft.boundary(a)));
+    }
+
+    pub fn selection(&self) -> (usize, usize) {
+        let stop = |p| self.draft.source_offset(self.draft.boundary(p));
+        let cursor = stop(self.cursor);
         if self.replace {
-            (0, self.text.len())
+            (0, self.draft.source_offset(self.draft.len()))
         } else if let Some(a) = self.anchor {
-            (
-                a.min(cursor).min(self.text.len()),
-                a.max(cursor).min(self.text.len()),
-            )
+            let a = stop(a);
+            (a.min(cursor), a.max(cursor))
         } else {
             (cursor, cursor)
         }
     }
-    pub fn insert_text(&mut self, s: &str, back: usize) -> bool {
-        self.normalize();
-        if !s.is_ascii() {
+
+    pub fn insert_text(&mut self, source: &str, back: usize) -> bool {
+        let (insertion, cursor, complete) = Draft::parse(source, source.len().saturating_sub(back));
+        if !complete || (!source.is_empty() && insertion == Draft::new()) {
             return false;
         }
+        self.splice(insertion, cursor)
+    }
+
+    pub fn copy_selection(&self) -> Option<Draft> {
         let (a, b) = self.selection();
-        if self.text.len() - (b - a) + s.len() > INPUT_LIMIT {
+        if a == b {
+            return None;
+        }
+        let (a, b) = (self.draft.boundary(a), self.draft.boundary(b));
+        let mut copy = self.draft;
+        let empty = Draft::new();
+        copy.replace(b, copy.len(), &empty);
+        copy.replace(0, a, &empty);
+        Some(copy)
+    }
+
+    pub fn insert_draft(&mut self, draft: Draft) -> bool {
+        self.splice(draft, draft.len())
+    }
+
+    fn splice(&mut self, insertion: Draft, boundary: usize) -> bool {
+        let (a, b) = self.selection();
+        let a = self.draft.boundary(a);
+        let b = self.draft.boundary(b);
+        if !self.draft.replace(a, b, &insertion) {
             return false;
         }
-        let old = self.text;
-        let mut next = Text::new();
-        use core::fmt::Write;
-        let _ = next.write_str(&old.as_str()[..a]);
-        let _ = next.write_str(s);
-        let _ = next.write_str(&old.as_str()[b..]);
-        self.text = next;
-        self.cursor = a + s.len() - back.min(s.len());
+        self.cursor = self.draft.source_offset(a + boundary);
         self.replace = false;
         self.anchor = None;
         true
     }
+
     pub fn insert(&mut self, c: u8) {
         if c.is_ascii() {
-            let _ = self.insert_text(core::str::from_utf8(&[c]).unwrap_or(""), 0);
+            self.insert_draft(Draft::single_ascii(c));
         }
     }
+
     pub fn fraction(&mut self) -> bool {
-        use core::fmt::Write;
-        self.normalize();
         let (start, end) = self.selection();
         if start != end {
-            let mut fraction = Text::<INPUT_LIMIT>::new();
-            if write!(fraction, "({})/()", &self.text.as_str()[start..end]).is_err() {
+            let (a, b) = (self.draft.boundary(start), self.draft.boundary(end));
+            let mut payload = self.draft;
+            let empty = Draft::new();
+            payload.replace(b, payload.len(), &empty);
+            payload.replace(0, a, &empty);
+            let mut fraction = Draft::import("()/()");
+            if !fraction.replace(1, 1, &payload) {
                 return false;
             }
-            return self.insert_text(fraction.as_str(), 1);
+            return self.splice(fraction, 3 + payload.len());
         }
-        let before = self.text.as_str()[..start].trim_end().as_bytes().last();
-        if before.is_none_or(|c| {
-            matches!(
-                c,
-                b'(' | b'[' | b'{' | b'=' | b',' | b'+' | b'-' | b'*' | b'/'
-            )
-        }) {
-            self.insert_text("()/()", 4)
-        } else {
+        if self.draft.is_operand_end(self.draft.boundary(start)) {
             self.insert_text("/()", 1)
+        } else {
+            self.insert_text("()/()", 4)
         }
     }
+
     pub fn clear(&mut self) {
-        self.text.clear();
+        self.draft = Draft::new();
         self.cursor = 0;
         self.replace = false;
         self.anchor = None;
     }
+
     pub fn backspace(&mut self) {
         self.normalize();
         let (a, b) = self.selection();
         if a != b {
-            self.insert_text("", 0);
+            self.splice(Draft::new(), 0);
             return;
         }
         self.replace = false;
         self.anchor = None;
-        if self.cursor == 0 {
+        let index = self.draft.boundary(self.cursor);
+        if index == 0 {
             return;
         }
-        let bytes = self.text.as_str().as_bytes();
-        let mut start = self.cursor - 1;
-        let mut end = self.cursor;
-        if bytes[..self.cursor].ends_with(b"pi")
-            && (self.cursor == 2 || !bytes[self.cursor - 3].is_ascii_alphabetic())
-        {
-            start = self.cursor - 2;
-        }
-        if matches!(
-            (bytes[start], bytes.get(end).copied()),
-            (b'(', Some(b')')) | (b'[', Some(b']')) | (b'{', Some(b'}'))
-        ) {
-            end += 1;
-            if bytes.get(start..start + 5) == Some(b"()/()") {
-                self.anchor = Some(start);
-                self.cursor = start + 5;
-                self.insert_text("", 0);
-                return;
-            }
-            while start > 0 && bytes[start - 1].is_ascii_alphabetic() {
-                start -= 1;
-            }
-            if start > 0 && matches!(bytes[start - 1], b'^' | b'/') {
-                start -= 1;
-            }
-        }
-        self.anchor = Some(start);
-        self.cursor = end;
-        self.insert_text("", 0);
+        let start = index - 1;
+        let width = self.draft.empty_subtree_at(start).max(1);
+        self.draft.replace(start, start + width, &Draft::new());
+        self.cursor = self.draft.source_offset(start);
     }
+
     pub fn left(&mut self) {
         self.move_horizontal(false, false);
     }
+
     pub fn right(&mut self) {
         self.move_horizontal(true, false);
     }
+
     pub fn move_horizontal(&mut self, right: bool, select: bool) {
         self.normalize();
         let (a, b) = self.selection();
@@ -161,78 +170,19 @@ impl Editor {
         } else {
             self.anchor = None;
         }
-        let bytes = self.text.as_str().as_bytes();
-        if right {
-            if self.cursor < bytes.len() {
-                // ^( and function names are single structural boundaries.
-                if matches!(bytes[self.cursor], b'^' | b'/')
-                    && bytes.get(self.cursor + 1) == Some(&b'(')
-                {
-                    self.cursor += 2;
-                } else if bytes[self.cursor].is_ascii_alphabetic() {
-                    let mut end = self.cursor;
-                    while bytes.get(end).is_some_and(u8::is_ascii_alphabetic) {
-                        end += 1;
-                    }
-                    self.cursor = if bytes.get(end) == Some(&b'(') {
-                        end + 1
-                    } else {
-                        self.cursor + 1
-                    };
-                } else {
-                    self.cursor += 1;
-                }
-            }
-        } else if self.cursor > 0 {
-            self.cursor -= 1;
-            if bytes[self.cursor] == b'(' {
-                if self.cursor > 0 && matches!(bytes[self.cursor - 1], b'^' | b'/') {
-                    self.cursor -= 1;
-                } else {
-                    while self.cursor > 0 && bytes[self.cursor - 1].is_ascii_alphabetic() {
-                        self.cursor -= 1;
-                    }
-                }
-            }
-        }
-        while self.cursor > 0 && self.cursor < self.text.len() && !self.is_cursor_stop(self.cursor)
-        {
-            if right {
-                self.cursor += 1;
-            } else {
-                self.cursor -= 1;
-            }
-        }
+        let from = self.draft.boundary(self.cursor);
+        let to = if right {
+            (from + 1).min(self.draft.len())
+        } else {
+            from.saturating_sub(1)
+        };
+        self.cursor = self.draft.source_offset(to);
     }
+
     pub fn is_cursor_stop(&self, index: usize) -> bool {
-        let b = self.text.as_str().as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if matches!(b[i], b'^' | b'/') && b.get(i + 1) == Some(&b'(') {
-                if index == i + 1 {
-                    return false;
-                }
-                i += 2;
-                continue;
-            }
-            if b[i].is_ascii_alphabetic() {
-                let start = i;
-                while b.get(i).is_some_and(u8::is_ascii_alphabetic) {
-                    i += 1;
-                }
-                if (b.get(i) == Some(&b'(') && index > start && index <= i)
-                    || (matches!(&b[start..i], b"pi" | b"ans" | b"infinity")
-                        && index > start
-                        && index < i)
-                {
-                    return false;
-                }
-            } else {
-                i += 1;
-            }
-        }
-        true
+        self.draft.source_offset(self.draft.boundary(index)) == index
     }
+
     pub fn edge(&mut self, end: bool, select: bool) {
         self.normalize();
         if select && self.anchor.is_none() {
@@ -242,7 +192,11 @@ impl Editor {
             self.anchor = None;
         }
         self.replace = false;
-        self.cursor = if end { self.text.len() } else { 0 };
+        self.cursor = if end {
+            self.draft.source_offset(self.draft.len())
+        } else {
+            0
+        };
     }
 }
 
@@ -321,6 +275,9 @@ pub fn insert_event(editor: &mut Editor, event: u16) -> bool {
     if event == 40 {
         return editor.fraction();
     }
+    if matches!(event, 21 | 27) {
+        return editor.insert_text(if event == 27 { "π" } else { "ⅈ" }, 0);
+    }
     if let Some(c) = letter(event) {
         let before = *editor;
         editor.insert(c);
@@ -331,9 +288,12 @@ pub fn insert_event(editor: &mut Editor, event: u16) -> bool {
         if matches!(event, 34 | 73 | 75)
             && !editor.replace
             && editor.anchor.is_none()
-            && editor.text.as_str().as_bytes().get(editor.cursor) == text.as_bytes().first()
+            && editor
+                .draft
+                .closing_at(editor.draft.boundary(editor.cursor))
+                == text.as_bytes().first().copied()
         {
-            editor.cursor += 1;
+            editor.right();
             return true;
         }
         return editor.insert_text(text, back);
@@ -370,6 +330,37 @@ mod delimiter_tests {
     use super::Editor;
 
     #[test]
+    fn pi_keys_are_separate_constants_and_structural_selection_survives_copy() {
+        let mut input = Editor::new("");
+        assert!(super::insert_event(&mut input, 27));
+        assert!(super::insert_event(&mut input, 27));
+        assert_eq!(input.source().as_str(), "pi*pi");
+        assert!(!input.is_cursor_stop(1));
+        assert!(!input.is_cursor_stop(4));
+        input.move_horizontal(false, true);
+        assert_eq!(input.cursor, 2);
+        let selection = input.copy_selection().unwrap();
+        assert_eq!(selection.source().as_str(), "pi");
+        input.backspace();
+        assert_eq!(input.source().as_str(), "pi");
+        input.insert_draft(selection);
+        assert_eq!(input.source().as_str(), "pi*pi");
+        input.backspace();
+        assert_eq!(input.source().as_str(), "pi");
+    }
+
+    #[test]
+    fn pasted_unicode_constants_inside_templates_are_lossless() {
+        let mut input = Editor::new("");
+        assert!(input.insert_text("sqrt(ππ)", 0));
+        assert_eq!(input.source().as_str(), "sqrt(pi*pi)");
+        input.left();
+        input.backspace();
+        assert_eq!(input.source().as_str(), "sqrt(pi)");
+        assert!(core::mem::size_of::<super::Draft>() <= 84);
+    }
+
+    #[test]
     fn backspace_only_removes_both_matching_delimiters() {
         for (input, cursor, expected) in [
             ("(]", 1, "]"),
@@ -385,7 +376,7 @@ mod delimiter_tests {
             editor.replace = false;
             editor.cursor = cursor;
             editor.backspace();
-            assert_eq!(editor.text.as_str(), expected, "{input}");
+            assert_eq!(editor.source().as_str(), expected, "{input}");
         }
     }
 }
