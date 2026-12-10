@@ -1,5 +1,5 @@
 use crate::{theme::*, Surface};
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyGlyph {
     Dpad,
     Horizontal,
@@ -10,6 +10,22 @@ pub enum KeyGlyph {
     Back,
     Digits,
     Page,
+    Up,
+    Down,
+    Left,
+    Right,
+    Legend(&'static str),
+}
+
+impl KeyGlyph {
+    pub(crate) fn width(self) -> i32 {
+        match self {
+            Self::Legend(legend) => (legend.len() as i32 * 5 + 6).max(15),
+            Self::Page => 22,
+            Self::Execute => 21,
+            _ => 19,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -54,6 +70,15 @@ pub fn key_glyph(ui: &mut impl Surface, glyph: KeyGlyph, x: i32, y: i32) {
                 triangle(9, 2, 0, -1);
                 triangle(9, 14, 0, 1);
             }
+        }
+        KeyGlyph::Up => triangle(9, 8, 0, -1),
+        KeyGlyph::Down => triangle(9, 8, 0, 1),
+        KeyGlyph::Left => triangle(9, 8, -1, 0),
+        KeyGlyph::Right => triangle(9, 8, 1, 0),
+        KeyGlyph::Legend(legend) => {
+            let width = glyph.width();
+            ui.fill(x, y + 3, width, 11, SURFACE);
+            ui.text_clipped(legend, x + 3, y + 5, INK, SURFACE, (x, y + 3, width, 11), true);
         }
         KeyGlyph::Ok => {
             // An odd-sized outline and a fixed 9×5 glyph share the same

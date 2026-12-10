@@ -1,6 +1,7 @@
 //! Device-sized primitives for a 320x240 calculator screen.
 use crate::{
     icons::{key_glyph, KeyGlyph},
+    keys::{legacy_legend, Bindings},
     theme::*,
     Surface,
 };
@@ -16,29 +17,143 @@ pub fn footer_background(surface: &mut impl Surface) {
     surface.fill(0, 218, 320, 1, PALE);
 }
 pub fn key_footer(surface: &mut impl Surface, counter: &str, keys: &[(KeyGlyph, &str)]) {
+    draw_key_footer(surface, counter, keys.iter().copied());
+}
+
+/// Paint the shortcuts that are active on this screen. The same binding map
+/// supplies both event dispatch and the rendered key legend.
+pub fn binding_footer<A: Copy + Eq>(
+    surface: &mut impl Surface,
+    counter: &str,
+    bindings: &Bindings<'_, A>,
+    actions: &[A],
+) {
+    draw_key_footer(
+        surface,
+        counter,
+        actions.iter().filter_map(|&action| bindings.hint(action)),
+    );
+}
+
+/// Same as `binding_footer`, with labels specific to a screen. The key glyphs
+/// still come from the effective binding map.
+pub fn binding_footer_with_labels<A: Copy + Eq>(
+    surface: &mut impl Surface,
+    counter: &str,
+    bindings: &Bindings<'_, A>,
+    actions: &[(A, &str)],
+) {
+    draw_key_footer(
+        surface,
+        counter,
+        actions
+            .iter()
+            .filter_map(|&(action, label)| bindings.hint_with(action, label)),
+    );
+}
+
+fn draw_key_footer<'a>(
+    surface: &mut impl Surface,
+    counter: &str,
+    keys: impl Iterator<Item = (KeyGlyph, &'a str)> + Clone,
+) {
     footer_background(surface);
-    if keys.is_empty() {
-        return;
+    let margin = if counter.is_empty() {
+        0
+    } else {
+        (13 + counter.chars().count() as i32 * 6).min(140)
+    };
+    if margin > 0 {
+        surface.text_clipped(counter, 8, 226, MUTED, NAVY, (8, 221, margin - 5, 17), true);
     }
-    let margin = if counter.is_empty() { 0 } else { 42 };
-    if margin != 0 {
-        surface.text(counter, 8, 222, MUTED, NAVY);
-    }
-    let width = (304 - margin) / keys.len() as i32;
-    for (i, &(glyph, label)) in keys.iter().enumerate() {
-        let x = 8 + margin + i as i32 * width;
+    let available = 304 - margin;
+    let reserved: i32 = keys.clone().map(|(glyph, _)| glyph.width() + 9).sum();
+    let preferred: i32 = keys
+        .clone()
+        .map(|(_, label)| label.chars().count() as i32 * 5)
+        .sum();
+    let count = keys.clone().count().max(1) as i32;
+    let mut x = 8 + margin;
+    for (glyph, label) in keys {
+        let min = glyph.width() + 9;
+        let wanted = label.chars().count() as i32 * 5;
+        let width = if reserved >= available {
+            available / count
+        } else if preferred <= available - reserved {
+            min + wanted + (available - reserved - preferred) / count
+        } else {
+            min + (available - reserved) * wanted / preferred
+        };
+        if width < min || x + width > 312 {
+            break;
+        }
         key_glyph(surface, glyph, x + 1, 221);
+        let start = x + glyph.width() + 5;
         surface.text_clipped(
             label,
-            x + 23,
+            start,
             226,
             MUTED,
             NAVY,
-            (x + 22, 221, width - 22, 17),
+            (start, 221, x + width - start, 17),
             true,
         );
+        x += width;
     }
 }
+
+fn text_hint(segment: &str) -> Option<(KeyGlyph, &str)> {
+    let (key, label) = segment.split_once(' ').unwrap_or((segment, ""));
+    Some((legacy_legend(key)?, label.trim_start()))
+}
+
+fn footer_parts(text: &str) -> (&str, impl Iterator<Item = (KeyGlyph, &str)> + Clone, bool) {
+    let mut parts = text
+        .split("  ")
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    let prefix = parts
+        .clone()
+        .next()
+        .filter(|first| text_hint(first).is_none());
+    if prefix.is_some() {
+        parts.next();
+    }
+    let all_hints =
+        parts.clone().next().is_some() && parts.clone().all(|part| text_hint(part).is_some());
+    (prefix.unwrap_or(""), parts.filter_map(text_hint), all_hints)
+}
+
+/// Bring existing textual hints into the same key-glyph treatment without
+/// converting status/notification text into controls. For new screens, use
+/// `binding_footer` rather than repeating key names in a string.
+pub fn key_footer_text(surface: &mut impl Surface, text: &str) {
+    let (counter, keys, recognizable) = footer_parts(text);
+    if recognizable {
+        draw_key_footer(surface, counter, keys);
+    } else {
+        footer_background(surface);
+        surface.text(text, 8, 222, MUTED, NAVY);
+    }
+}
+
+#[cfg(test)]
+mod key_footer_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_adapter_recognizes_groups_but_preserves_messages() {
+        let (status, mut keys, recognizable) = footer_parts("1/6  U/D steps  XNT/VAR tabs");
+        assert!(recognizable);
+        assert_eq!(status, "1/6");
+        assert_eq!(keys.next(), Some((KeyGlyph::Vertical, "steps")));
+        assert_eq!(keys.next(), Some((KeyGlyph::Legend("XNT/VAR"), "tabs")));
+        assert_eq!(keys.next(), None);
+        assert!(!footer_parts("Footer stays still").2);
+        assert!(!footer_parts("OK next  custom status  BACK").2);
+    }
+}
+
 pub fn focus_tile(
     surface: &mut impl Surface,
     x: i32,
