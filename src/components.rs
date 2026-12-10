@@ -96,14 +96,6 @@ pub fn tab_strip(
     if labels.is_empty() || selected >= labels.len() {
         return;
     }
-    if labels.len() > 4 {
-        surface.fill(x, y, w, h, if focused { BLUE } else { SURFACE });
-        let bg = if focused { BLUE } else { SURFACE };
-        surface.text("<", x + 8, y + 4, ACCENT, bg);
-        surface.text(labels[selected], x + 24, y + 4, INK, bg);
-        surface.text(">", x + w - 18, y + 4, ACCENT, bg);
-        return;
-    }
     let width = w / labels.len() as i32;
     for (i, &label) in labels.iter().enumerate() {
         let left = x + i as i32 * width;
@@ -130,6 +122,29 @@ pub fn tab_strip(
             small,
         );
     }
+}
+
+/// Like tabs, but a longer set collapses into a compact previous/next control.
+pub fn mode_strip(
+    surface: &mut impl Surface,
+    rect: (i32, i32, i32, i32),
+    labels: &[&str],
+    selected: usize,
+    focused: bool,
+) {
+    if labels.is_empty() || selected >= labels.len() {
+        return;
+    }
+    let (x, y, w, h) = rect;
+    if labels.len() > 4 {
+        surface.fill(x, y, w, h, if focused { BLUE } else { SURFACE });
+        let bg = if focused { BLUE } else { SURFACE };
+        surface.text("<", x + 8, y + 4, ACCENT, bg);
+        surface.text(labels[selected], x + 24, y + 4, INK, bg);
+        surface.text(">", x + w - 18, y + 4, ACCENT, bg);
+        return;
+    }
+    tab_strip(surface, rect, labels, selected, focused);
 }
 
 /// Reuses the same hit-free method selector keys across calculator apps.
@@ -207,5 +222,37 @@ mod shared_navigation_tests {
         assert_eq!(visible_start(3, 12, 3), 1);
         assert_eq!(visible_start(11, 12, 3), 9);
         assert_eq!(visible_start(11, 2, 3), 0);
+    }
+}
+
+/// Counts real rows and exposes one virtual add row without allocation.
+pub struct GrowingRows {
+    count: usize,
+    capacity: usize,
+}
+impl GrowingRows {
+    pub const fn new(capacity: usize) -> Self {
+        assert!(capacity > 0);
+        Self { count: 1, capacity }
+    }
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+    pub const fn total(&self) -> usize {
+        self.count + (self.count < self.capacity) as usize
+    }
+    pub fn append(&mut self) -> Option<usize> {
+        if self.count == self.capacity {
+            return None;
+        }
+        self.count += 1;
+        Some(self.count - 1)
+    }
+    pub fn remove_last(&mut self) -> bool {
+        if self.count <= 1 {
+            return false;
+        }
+        self.count -= 1;
+        true
     }
 }
