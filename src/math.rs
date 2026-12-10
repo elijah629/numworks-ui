@@ -45,6 +45,7 @@ fn text_width(text: &str, small: bool) -> i16 {
             }
         }
         "infinity" => 12,
+        "ℝ" => if small { 7 } else { 10 },
         "<=" | ">=" | "!=" | "->" | "=>" => {
             if small {
                 9
@@ -858,6 +859,25 @@ impl<'a> Layout<'a> {
                     ] {
                         p.fill(x + dx, y + dy, 1, 1, fg);
                     }
+                } else if text == "ℝ" {
+                    let glyph: &[u16] = if n.small {
+                        &[0b111110, 0b101001, 0b101001, 0b111110, 0b101010, 0b101001]
+                    } else {
+                        &[
+                            0b111111100, 0b101000010, 0b101000001, 0b101000001,
+                            0b111111110, 0b101010000, 0b101001000, 0b101000100,
+                            0b101000010, 0b101000001,
+                        ]
+                    };
+                    let width = w - 1;
+                    let top = y - if n.small { 4 } else { 7 };
+                    for (row, &bits) in glyph.iter().enumerate() {
+                        for col in 0..width {
+                            if bits & (1 << (width - 1 - col)) != 0 {
+                                p.fill(x + col, top + row as i32, 1, 1, fg);
+                            }
+                        }
+                    }
                 } else if matches!(text, "<=" | ">=" | "!=" | "->" | "=>") {
                     let width = w.min(10);
                     if matches!(text, "->" | "=>" | "!=") {
@@ -1186,7 +1206,7 @@ mod geometry_tests {
 
     #[test]
     fn measured_symbol_and_unicode_widths_match_adjacent_carets() {
-        for source in ["pi+1", "π+1", "<=+1", "infinity+1", "+/-+1", "é+1"] {
+        for source in ["pi+1", "π+1", "<=+1", "infinity+1", "ℝ+1", "+/-+1", "é+1"] {
             let mut l = Layout::new(source);
             let root = l.expression(0);
             let n = l.node(root);
