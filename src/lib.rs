@@ -11,12 +11,17 @@ pub mod math;
 pub mod selection;
 pub mod text;
 pub mod theme;
+#[cfg(feature = "graphics")]
+pub mod typography;
 pub mod widgets;
 
 pub trait Surface {
     fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, color: u16);
     fn line(&mut self, from: (i32, i32), to: (i32, i32), color: u16);
     fn text(&mut self, label: &str, x: i32, y: i32, fg: u16, bg: u16);
+    fn heading(&mut self, label: &str, x: i32, y: i32, fg: u16, bg: u16) {
+        self.text(label, x, y, fg, bg);
+    }
     #[allow(clippy::too_many_arguments)]
     fn text_clipped(
         &mut self,

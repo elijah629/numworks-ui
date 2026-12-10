@@ -8,7 +8,7 @@ pub fn header(surface: &mut impl Surface, title: &str, subtitle: &str) {
     surface.fill(0, 0, 320, 240, BG);
     surface.fill(0, 0, 320, 24, NAVY);
     surface.fill(0, 23, 320, 1, PALE);
-    surface.text(title, 8, 5, INK, NAVY);
+    surface.heading(title, 8, 5, INK, NAVY);
     surface.text(subtitle, 8, 28, MUTED, BG);
 }
 pub fn footer_background(surface: &mut impl Surface) {

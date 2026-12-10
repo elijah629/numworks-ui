@@ -440,6 +440,19 @@ impl crate::Surface for Frame {
         );
     }
 
+    fn heading(&mut self, label: &str, x: i32, y: i32, fg: u16, bg: u16) {
+        use embedded_graphics::{
+            mono_font::MonoTextStyleBuilder,
+            text::{Baseline, Text},
+        };
+        let style = MonoTextStyleBuilder::new()
+            .font(&crate::typography::HEADING)
+            .text_color(Rgb565::from(RawU16::new(fg)))
+            .background_color(Rgb565::from(RawU16::new(bg)))
+            .build();
+        let _ = Text::with_baseline(label, Point::new(x, y), style, Baseline::Top).draw(self);
+    }
+
     fn text_clipped(
         &mut self,
         label: &str,
@@ -451,10 +464,7 @@ impl crate::Surface for Frame {
         small: bool,
     ) {
         use embedded_graphics::{
-            mono_font::{
-                ascii::{FONT_5X8, FONT_7X14},
-                MonoTextStyleBuilder,
-            },
+            mono_font::MonoTextStyleBuilder,
             text::{Baseline, Text},
         };
         let area = Rectangle::new(
@@ -462,7 +472,11 @@ impl crate::Surface for Frame {
             Size::new(clip.2.max(0) as u32, clip.3.max(0) as u32),
         );
         let style = MonoTextStyleBuilder::new()
-            .font(if small { &FONT_5X8 } else { &FONT_7X14 })
+            .font(if small {
+                &crate::typography::COMPACT
+            } else {
+                &crate::typography::BODY
+            })
             .text_color(Rgb565::from(RawU16::new(fg)))
             .background_color(Rgb565::from(RawU16::new(bg)))
             .build();
