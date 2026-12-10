@@ -111,14 +111,18 @@ pub fn tab_strip(
                 ACCENT,
             );
         }
-        let small = label.chars().count() as i32 * 7 > width - 10;
+        let characters = label.chars().count() as i32;
+        let content_width = width - 2;
+        let small = characters * 7 > content_width - 6;
+        let text_width = characters * if small { 5 } else { 7 };
+        let text_height = if small { 8 } else { 14 };
         surface.text_clipped(
             label,
-            left + 6,
-            y + if small { 6 } else { 3 },
+            left + ((content_width - text_width) / 2).max(3),
+            y + ((h - text_height - 2) / 2).max(0),
             if active { ACCENT } else { MUTED },
             bg,
-            (left + 3, y, width - 8, h),
+            (left + 3, y, (content_width - 6).max(0), h),
             small,
         );
     }
