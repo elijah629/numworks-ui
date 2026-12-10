@@ -84,3 +84,128 @@ pub fn input_frame(
     surface.fill(x, y, w, h, accent);
     surface.fill(x + 1, y + 1, w - 2, h - 2, bg);
 }
+
+/// Compact selector for a row of related methods or result tabs.
+pub fn tab_strip(
+    surface: &mut impl Surface,
+    (x, y, w, h): (i32, i32, i32, i32),
+    labels: &[&str],
+    selected: usize,
+    focused: bool,
+) {
+    if labels.is_empty() || selected >= labels.len() {
+        return;
+    }
+    if labels.len() > 4 {
+        surface.fill(x, y, w, h, if focused { BLUE } else { SURFACE });
+        let bg = if focused { BLUE } else { SURFACE };
+        surface.text("<", x + 8, y + 4, ACCENT, bg);
+        surface.text(labels[selected], x + 24, y + 4, INK, bg);
+        surface.text(">", x + w - 18, y + 4, ACCENT, bg);
+        return;
+    }
+    let width = w / labels.len() as i32;
+    for (i, &label) in labels.iter().enumerate() {
+        let left = x + i as i32 * width;
+        let active = i == selected;
+        let bg = if active { BLUE } else { SURFACE };
+        surface.fill(left, y, width - 2, h, bg);
+        if active {
+            surface.fill(
+                left,
+                y + h - 2,
+                width - 2,
+                if focused { 2 } else { 1 },
+                ACCENT,
+            );
+        }
+        let small = label.chars().count() as i32 * 7 > width - 10;
+        surface.text_clipped(
+            label,
+            left + 6,
+            y + if small { 6 } else { 3 },
+            if active { ACCENT } else { MUTED },
+            bg,
+            (left + 3, y, width - 8, h),
+            small,
+        );
+    }
+}
+
+/// Reuses the same hit-free method selector keys across calculator apps.
+pub fn tab_index(current: usize, count: usize, event: u16) -> Option<usize> {
+    if count == 0 || current >= count {
+        return None;
+    }
+    let next = match event {
+        0 | 14 => (current + count - 1) % count, // Left or XNT
+        3 | 15 => (current + 1) % count,         // Right or VAR
+        42..=44 => (event - 42) as usize,        // 1-3
+        36..=37 => (event - 33) as usize,        // 4-5
+        _ => return None,
+    };
+    (next < count).then_some(next)
+}
+
+/// First row of a bounded viewport that keeps the selected row visible.
+pub const fn visible_start(selected: usize, count: usize, visible: usize) -> usize {
+    if visible == 0 || count <= visible {
+        return 0;
+    }
+    let tail = selected.saturating_add(1).saturating_sub(visible);
+    if tail > count - visible {
+        count - visible
+    } else {
+        tail
+    }
+}
+
+/// Shared fraction frame; the caller draws its two editor slots.
+pub fn fraction_frame(surface: &mut impl Surface, (x, y, w, h): (i32, i32, i32, i32), accent: u16) {
+    surface.fill(x, y, w, h, SURFACE);
+    if w > 24 && h > 2 {
+        surface.fill(x + 12, y + h / 2 - 1, w - 24, 2, accent);
+    }
+}
+
+/// Brackets for an editable matrix or a compact result preview.
+pub fn matrix_brackets(
+    surface: &mut impl Surface,
+    left: i32,
+    right: i32,
+    top: i32,
+    height: i32,
+    color: u16,
+) {
+    if right - left < 8 || height < 2 {
+        return;
+    }
+    for edge in [left, right] {
+        surface.fill(edge, top, 1, height, color);
+        let inward = if edge == left { edge } else { edge - 4 };
+        surface.fill(inward, top, 5, 1, color);
+        surface.fill(inward, top + height - 1, 5, 1, color);
+    }
+}
+
+#[cfg(test)]
+mod shared_navigation_tests {
+    use super::{tab_index, visible_start};
+
+    #[test]
+    fn shortcut_cycles_without_dropping_existing_arrow_navigation() {
+        assert_eq!(tab_index(0, 3, 14), Some(2));
+        assert_eq!(tab_index(2, 3, 15), Some(0));
+        assert_eq!(tab_index(0, 3, 44), Some(2));
+        assert_eq!(tab_index(0, 3, 36), None);
+        assert_eq!(tab_index(0, 0, 15), None);
+    }
+
+    #[test]
+    fn viewport_keeps_the_current_row_inside() {
+        assert_eq!(visible_start(0, 12, 3), 0);
+        assert_eq!(visible_start(3, 12, 3), 1);
+        assert_eq!(visible_start(11, 12, 3), 9);
+        assert_eq!(visible_start(11, 2, 3), 0);
+    }
+}
