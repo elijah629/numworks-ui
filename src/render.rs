@@ -71,7 +71,8 @@ impl Frame {
             shown: [[0; 2]; COLS * ROWS],
             valid: false,
             dirty: [0; ROWS],
-            last_palette: Palette::with_accent(0),
+            // Unread until valid; keep static framebuffers in zero-filled BSS.
+            last_palette: Palette::new(0, 0),
         }
     }
 
@@ -306,6 +307,11 @@ impl DrawTarget for Frame {
         for row in top / TH..bottom.div_ceil(TH) {
             self.dirty[row] |= columns;
         }
+        // Headers and screen clears are one contiguous packed region.
+        if left == 0 && right == WIDTH {
+            self.canvas[top * STRIDE..bottom * STRIDE].fill(c * 17);
+            return Ok(());
+        }
         for y in top..bottom {
             if left % 2 != 0 {
                 self.pixel(left, y, c);
@@ -504,6 +510,18 @@ mod tests {
             self.first.get_or_insert(r);
             self.rects += 1;
         }
+    }
+
+    #[test]
+    fn full_width_solid_fill_marks_only_changed_display_rows() {
+        let mut frame = Frame::new();
+        let mut display = Probe::default();
+        frame.present(&mut display, DEFAULT_ACCENT);
+        let band = Rectangle::new(Point::new(-11, 9), Size::new((WIDTH + 22) as u32, 2));
+        frame.fill_solid(&band, Rgb565::from(RawU16::new(INK))).unwrap();
+        assert_eq!(frame.present(&mut display, DEFAULT_ACCENT).pixels, WIDTH * TH);
+        frame.fill_solid(&band, Rgb565::from(RawU16::new(INK))).unwrap();
+        assert_eq!(frame.present(&mut display, DEFAULT_ACCENT).pixels, 0);
     }
 
     #[test]
