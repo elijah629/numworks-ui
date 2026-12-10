@@ -37,10 +37,28 @@ pub trait MathCanvas: Copy {
 
 fn text_width(text: &str, small: bool) -> i16 {
     match text {
-        "pi" | "π" => if small { 7 } else { 10 },
+        "pi" | "π" => {
+            if small {
+                7
+            } else {
+                10
+            }
+        }
         "infinity" => 12,
-        "<=" | ">=" | "!=" | "->" | "=>" => if small { 9 } else { 10 },
-        "+/-" => if small { 7 } else { 9 },
+        "<=" | ">=" | "!=" | "->" | "=>" => {
+            if small {
+                9
+            } else {
+                10
+            }
+        }
+        "+/-" => {
+            if small {
+                7
+            } else {
+                9
+            }
+        }
         _ => text.chars().count() as i16 * if small { 5 } else { 7 },
     }
 }
@@ -59,15 +77,12 @@ fn draw_pi(p: impl MathCanvas, x: i32, y: i32, small: bool, fg: u16) {
         0b011000110,
         0b010000011,
     ];
-    const COMPACT: &[u16] = &[
-        0b011111,
-        0b111111,
-        0b001010,
-        0b001010,
-        0b011010,
-        0b010011,
-    ];
-    let (rows, columns, top) = if small { (COMPACT, 6, y - 4) } else { (NORMAL, 9, y - 5) };
+    const COMPACT: &[u16] = &[0b011111, 0b111111, 0b001010, 0b001010, 0b011010, 0b010011];
+    let (rows, columns, top) = if small {
+        (COMPACT, 6, y - 4)
+    } else {
+        (NORMAL, 9, y - 5)
+    };
     for (dy, &row) in rows.iter().enumerate() {
         let mut col = 0;
         while col < columns {
@@ -570,7 +585,10 @@ impl<'a> Layout<'a> {
                 let source = &self.source[n.start as usize..n.end as usize];
                 let local = cursor.saturating_sub(n.start as usize).min(source.len());
                 let glyphs = source.chars().count() as i32;
-                let prefix = source.char_indices().take_while(|&(i, _)| i < local).count() as i32;
+                let prefix = source
+                    .char_indices()
+                    .take_while(|&(i, _)| i < local)
+                    .count() as i32;
                 (x + prefix * w / glyphs.max(1), y)
             }
             Kind::Empty => (x, y),
@@ -898,6 +916,82 @@ pub struct FieldBounds {
     pub width: i32,
     pub height: i32,
 }
+/// Select a size without maintaining a second set of glyphs or rules.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MathSize {
+    Normal,
+    Compact,
+    FitWidth(i32),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MathMetrics {
+    pub width: i32,
+    pub ascent: i32,
+    pub descent: i32,
+}
+
+impl MathMetrics {
+    pub fn height(self) -> i32 {
+        self.ascent + self.descent
+    }
+}
+
+/// A prepared equation shared by editors, read-only reports and diagrams.
+/// Build once, then measure, draw, or locate its caret without parsing again.
+pub struct MathView<'a> {
+    layout: Layout<'a>,
+    root: Id,
+}
+
+impl<'a> MathView<'a> {
+    #[inline(never)]
+    pub fn prepare(source: &'a str, size: MathSize, on_overflow: fn()) -> Self {
+        let mut layout = Layout::new(source).with_overflow(on_overflow);
+        let root = layout.expression(0);
+        if match size {
+            MathSize::Normal => false,
+            MathSize::Compact => true,
+            MathSize::FitWidth(width) => i32::from(layout.node(root).width) > width,
+        } {
+            layout.compact(root);
+        }
+        Self { layout, root }
+    }
+
+    pub fn metrics(&self) -> MathMetrics {
+        let node = self.layout.node(self.root);
+        MathMetrics {
+            width: i32::from(node.width),
+            ascent: i32::from(node.up),
+            descent: i32::from(node.down),
+        }
+    }
+
+    /// Draw at a mathematical baseline. The canvas owns clipping.
+    pub fn paint(&self, canvas: impl MathCanvas, (x, baseline): (i32, i32), (fg, bg): (u16, u16)) {
+        self.layout.draw(self.root, x, baseline, canvas, fg, bg);
+    }
+
+    pub fn caret(&self, offset: usize) -> (i32, i32) {
+        self.layout.cursor(self.root, offset, 0, 0)
+    }
+
+    pub fn vertical_region(&self, offset: usize, down: bool) -> Option<(usize, usize)> {
+        self.layout.vertical_region(self.root, offset, down)
+    }
+
+    /// Build the editable view using the same equation layout and paint path.
+    pub fn for_editor(source: &'a str, editor: &Editor, active: bool, on_overflow: fn()) -> Self {
+        let mut view = Self::prepare(source, MathSize::Normal, on_overflow);
+        if active {
+            let (start, end) = editor.selection();
+            view.layout.select(start as u8, end as u8);
+        }
+        view
+    }
+}
+
 const TRACK: i32 = 5;
 
 fn scroll_thumb(track: i32, visible: i32, content: i32, offset: i32) -> (i32, i32) {
@@ -906,81 +1000,76 @@ fn scroll_thumb(track: i32, visible: i32, content: i32, offset: i32) -> (i32, i3
     (start, length)
 }
 
-/// Draw a math editor into a clipped app-provided canvas.
-pub fn draw_editor(
-    editor: &Editor,
-    p: impl MathCanvas,
-    bounds: FieldBounds,
-    active: bool,
-    accent: u16,
-    on_overflow: fn(),
-) {
-    let FieldBounds {
-        x,
-        y,
-        width,
-        height,
-    } = bounds;
-    let source = editor.source();
-    let mut layout = Layout::new(source.as_str()).with_overflow(on_overflow);
-    let root = layout.expression(0);
-    if active {
-        let (a, b) = editor.selection();
-        layout.select(a as u8, b as u8);
-    }
-    let (cx, cy) = layout.cursor(root, editor.cursor, 0, 0);
-    let selected = editor.replace;
-    let bg = if active && selected {
-        ui::BLUE
-    } else {
-        ui::SURFACE
-    };
-    p.fill(x, y, width, height, bg);
-    let node = layout.node(root);
-    let up = i32::from(node.up).max(8);
-    let down = i32::from(node.down).max(8);
-    let content_w = i32::from(node.width).max(cx) + 11;
-    let content_h = up + down + 8;
-    let mut horizontal = content_w > width;
-    let vertical = height > TRACK && content_h > height - if horizontal { TRACK } else { 0 };
-    horizontal |= vertical && content_w > width - TRACK;
-    let viewport_w = (width - if vertical { TRACK } else { 0 }).max(1);
-    let viewport_h = (height - if horizontal { TRACK } else { 0 }).max(1);
-    let left = if horizontal {
-        (cx + 11 - viewport_w).clamp(0, (content_w - viewport_w).max(0))
-    } else {
-        0
-    };
-    let top = if vertical {
-        (up + 4 + cy - viewport_h / 2).clamp(0, (content_h - viewport_h).max(0))
-    } else {
-        0
-    };
-    let base = if vertical {
-        y + up + 4 - top
-    } else {
-        // Keep the whole expression visible when it fits, even if one side is taller.
-        y + (viewport_h / 2).clamp(
-            up.min(viewport_h),
-            (viewport_h - down).max(up.min(viewport_h)),
-        )
-    };
-    layout.draw(root, x + 5 - left, base, p, ui::INK, bg);
-    if active && !selected {
-        p.fill(x + 5 + cx - left, base + cy - 8, 1, 16, accent);
-    }
-    let thumb = if active { accent } else { ui::MUTED };
-    if horizontal && viewport_w > 2 && height > TRACK {
-        let (at, len) = scroll_thumb(viewport_w, viewport_w, content_w, left);
-        let track_y = y + viewport_h;
-        p.fill(x, track_y, width, TRACK, ui::PAPER);
-        p.fill(x + at, track_y + 1, len, TRACK - 2, thumb);
-    }
-    if vertical && viewport_h > 2 && width > TRACK {
-        let (at, len) = scroll_thumb(viewport_h, viewport_h, content_h, top);
-        let track_x = x + viewport_w;
-        p.fill(track_x, y, TRACK, viewport_h, ui::PAPER);
-        p.fill(track_x + 1, y + at, TRACK - 2, len, thumb);
+impl MathView<'_> {
+    /// Draw equation, selection, caret and scrollbars into one editable field.
+    pub fn paint_editor(
+        &self,
+        editor: &Editor,
+        p: impl MathCanvas,
+        bounds: FieldBounds,
+        active: bool,
+        accent: u16,
+    ) {
+        let FieldBounds {
+            x,
+            y,
+            width,
+            height,
+        } = bounds;
+        let (cx, cy) = self.caret(editor.cursor);
+        let selected = editor.replace;
+        let bg = if active && selected {
+            ui::BLUE
+        } else {
+            ui::SURFACE
+        };
+        p.fill(x, y, width, height, bg);
+        let metrics = self.metrics();
+        let up = metrics.ascent.max(8);
+        let down = metrics.descent.max(8);
+        let content_w = metrics.width.max(cx) + 11;
+        let content_h = up + down + 8;
+        let mut horizontal = content_w > width;
+        let vertical = height > TRACK && content_h > height - if horizontal { TRACK } else { 0 };
+        horizontal |= vertical && content_w > width - TRACK;
+        let viewport_w = (width - if vertical { TRACK } else { 0 }).max(1);
+        let viewport_h = (height - if horizontal { TRACK } else { 0 }).max(1);
+        let left = if horizontal {
+            (cx + 11 - viewport_w).clamp(0, (content_w - viewport_w).max(0))
+        } else {
+            0
+        };
+        let top = if vertical {
+            (up + 4 + cy - viewport_h / 2).clamp(0, (content_h - viewport_h).max(0))
+        } else {
+            0
+        };
+        let base = if vertical {
+            y + up + 4 - top
+        } else {
+            // Keep the whole expression visible when it fits, even if one side is taller.
+            y + (viewport_h / 2).clamp(
+                up.min(viewport_h),
+                (viewport_h - down).max(up.min(viewport_h)),
+            )
+        };
+        self.paint(p, (x + 5 - left, base), (ui::INK, bg));
+        if active && !selected {
+            p.fill(x + 5 + cx - left, base + cy - 8, 1, 16, accent);
+        }
+        let thumb = if active { accent } else { ui::MUTED };
+        if horizontal && viewport_w > 2 && height > TRACK {
+            let (at, len) = scroll_thumb(viewport_w, viewport_w, content_w, left);
+            let track_y = y + viewport_h;
+            p.fill(x, track_y, width, TRACK, ui::PAPER);
+            p.fill(x + at, track_y + 1, len, TRACK - 2, thumb);
+        }
+        if vertical && viewport_h > 2 && width > TRACK {
+            let (at, len) = scroll_thumb(viewport_h, viewport_h, content_h, top);
+            let track_x = x + viewport_w;
+            p.fill(track_x, y, TRACK, viewport_h, ui::PAPER);
+            p.fill(track_x + 1, y + at, TRACK - 2, len, thumb);
+        }
     }
 }
 
@@ -1001,6 +1090,21 @@ mod geometry_tests {
             }
         }
         fn text_font(self, _: &str, _: i32, _: i32, _: u16, _: u16, _: bool) {}
+    }
+
+    #[test]
+    fn readonly_and_editable_views_share_geometry_and_glyph_pixels() {
+        let editor = Editor::new("(2pi+1)/(sqrt(3))^2");
+        let source = editor.source();
+        let read = MathView::prepare(source.as_str(), MathSize::Normal, || {});
+        let edit = MathView::for_editor(source.as_str(), &editor, false, || {});
+        assert_eq!(read.metrics(), edit.metrics());
+        assert_eq!(read.caret(editor.cursor), edit.caret(editor.cursor));
+        let pixels_read = RefCell::new([[false; 128]; 120]);
+        let pixels_edit = RefCell::new([[false; 128]; 120]);
+        read.paint(Pixels(&pixels_read), (4, 60), (ui::INK, ui::BG));
+        edit.paint(Pixels(&pixels_edit), (4, 60), (ui::INK, ui::BG));
+        assert_eq!(pixels_read.into_inner(), pixels_edit.into_inner());
     }
 
     #[test]
@@ -1060,13 +1164,17 @@ mod geometry_tests {
                 let map = RefCell::new([[false; 128]; 120]);
                 l.draw(root, origin.0, origin.1, Pixels(&map), ui::INK, ui::BG);
                 let map = map.into_inner();
-                let points: usize = map.iter().map(|row| row.iter().filter(|&&v| v).count()).sum();
+                let points: usize = map
+                    .iter()
+                    .map(|row| row.iter().filter(|&&v| v).count())
+                    .sum();
                 assert!(points > 18);
                 for (y, row) in map.iter().enumerate() {
                     for (x, &pixel) in row.iter().enumerate() {
                         if pixel {
                             assert!((origin.0..origin.0 + i32::from(n.width)).contains(&(x as i32)));
-                            assert!((origin.1 - i32::from(n.up)..origin.1 + i32::from(n.down)).contains(&(y as i32)));
+                            assert!((origin.1 - i32::from(n.up)..origin.1 + i32::from(n.down))
+                                .contains(&(y as i32)));
                         }
                     }
                 }
