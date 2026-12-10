@@ -9,6 +9,7 @@ pub mod icons;
 pub mod layout;
 pub mod math;
 pub mod selection;
+pub mod table;
 pub mod text;
 pub mod theme;
 #[cfg(feature = "graphics")]
