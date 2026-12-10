@@ -8,6 +8,7 @@ pub mod editor;
 pub mod icons;
 pub mod layout;
 pub mod math;
+pub mod motion;
 pub mod selection;
 pub mod text;
 pub mod theme;

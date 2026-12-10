@@ -20,6 +20,8 @@ const COLS: usize = WIDTH / TW;
 const ROWS: usize = HEIGHT / TH;
 const STRIDE: usize = WIDTH / 2;
 const ACCENT_SLOT: usize = 10;
+const CHROME_SLOT: usize = 2;
+const ALL_COLUMNS: u32 = (1 << COLS) - 1;
 
 /// Native RGB565 palette. The accent slot is resolved when presenting.
 pub const PALETTE: [u16; 16] = [
@@ -58,8 +60,8 @@ pub struct Frame {
     canvas: [u8; STRIDE * HEIGHT],
     shown: [[u32; 2]; COLS * ROWS],
     valid: bool,
-    dirty: bool,
-    last_accent: u16,
+    dirty: [u32; ROWS],
+    last_palette: Palette,
 }
 
 impl Frame {
@@ -68,8 +70,8 @@ impl Frame {
             canvas: [0; STRIDE * HEIGHT],
             shown: [[0; 2]; COLS * ROWS],
             valid: false,
-            dirty: false,
-            last_accent: 0,
+            dirty: [0; ROWS],
+            last_palette: Palette::with_accent(0),
         }
     }
 
@@ -79,8 +81,7 @@ impl Frame {
     pub fn begin_session(&mut self) {
         self.canvas.fill(0);
         self.valid = false;
-        self.dirty = true;
-        self.last_accent = 0;
+        self.dirty.fill(ALL_COLUMNS);
     }
 
     /// Force the next present to repaint every tile, e.g. after LCD sleep.
@@ -91,7 +92,11 @@ impl Frame {
     fn pixel(&mut self, x: usize, y: usize, c: u8) {
         let p = &mut self.canvas[y * STRIDE + x / 2];
         let shift = 4 * ((x + 1) & 1);
-        *p = (*p & !(15 << shift)) | (c << shift);
+        let next = (*p & !(15 << shift)) | (c << shift);
+        if *p != next {
+            *p = next;
+            self.dirty[y / TH] |= 1 << (x / TW);
+        }
     }
 
     /// An embedded-graphics target for images and other literal RGB565 input.
@@ -180,28 +185,35 @@ impl Frame {
     /// Flush changed tiles and report work counts. Wait at most once for vblank.
     #[inline(never)]
     pub fn present(&mut self, display: &mut impl Display, accent: u16) -> Stats {
+        self.present_with_palette(display, Palette::with_accent(accent))
+    }
+
+    /// Present with view-specific accent and chrome colors.
+    #[inline(never)]
+    pub fn present_with_palette(&mut self, display: &mut impl Display, theme: Palette) -> Stats {
         let mut stats = Stats::default();
-        let accent = if accent == 0 { DEFAULT_ACCENT } else { accent };
-        let force = !self.valid || self.last_accent != accent;
-        if !force && !self.dirty {
+        let force = !self.valid || self.last_palette != theme;
+        if !force && self.dirty.iter().all(|&row| row == 0) {
             return stats;
         }
         let mut palette = PALETTE;
-        palette[ACCENT_SLOT] = accent;
-        // A wide repaint uses two short transfers, so startup doesn't require
-        // a 5 KiB temporary on the same stack as the calling app.
+        palette[ACCENT_SLOT] = theme.accent;
+        palette[CHROME_SLOT] = theme.chrome;
         let mut pixels = [0u16; WIDTH * (TH / 2)];
         for ty in 0..ROWS {
+            let mut candidates = if force { ALL_COLUMNS } else { self.dirty[ty] };
             let mut dirty = 0u32;
-            for tx in 0..COLS {
+            while candidates != 0 {
+                let tx = candidates.trailing_zeros() as usize;
+                candidates &= candidates - 1;
                 let sig = self.signature(tx, ty);
                 let prior = &mut self.shown[ty * COLS + tx];
                 if force || *prior != sig {
                     dirty |= 1 << tx;
                 }
                 *prior = sig;
+                stats.tiles_checked += 1;
             }
-            stats.tiles_checked += COLS;
             while dirty != 0 {
                 let first = dirty.trailing_zeros() as usize;
                 let count = (dirty >> first).trailing_ones() as usize;
@@ -240,8 +252,8 @@ impl Frame {
             }
         }
         self.valid = true;
-        self.dirty = false;
-        self.last_accent = accent;
+        self.dirty.fill(0);
+        self.last_palette = theme;
         stats
     }
 }
@@ -279,7 +291,6 @@ impl DrawTarget for Frame {
                     }
                 };
                 self.pixel(p.x as usize, p.y as usize, index);
-                self.dirty = true;
             }
         }
         Ok(())
@@ -291,6 +302,10 @@ impl DrawTarget for Frame {
             return Ok(());
         }
         let c = Self::color(RawU16::from(color).into_inner());
+        let columns = ((1 << right.div_ceil(TW)) - 1) ^ ((1 << (left / TW)) - 1);
+        for row in top / TH..bottom.div_ceil(TH) {
+            self.dirty[row] |= columns;
+        }
         for y in top..bottom {
             if left % 2 != 0 {
                 self.pixel(left, y, c);
@@ -304,7 +319,6 @@ impl DrawTarget for Frame {
                 self.pixel(right - 1, y, c);
             }
         }
-        self.dirty = true;
         Ok(())
     }
 
@@ -332,7 +346,6 @@ impl DrawTarget for Frame {
                     return Ok(());
                 };
                 self.pixel(x, y, Self::color(RawU16::from(c).into_inner()));
-                self.dirty = true;
             }
             // Preserve the original row stride across right-edge clipping.
             for _ in 0..step.saturating_sub(skip_x).saturating_sub(right - left) {
@@ -341,7 +354,6 @@ impl DrawTarget for Frame {
                 }
             }
         }
-        self.dirty = true;
         Ok(())
     }
 }
@@ -517,7 +529,7 @@ mod tests {
         assert_eq!(
             f.present(&mut changed, DEFAULT_ACCENT),
             Stats {
-                tiles_checked: 600,
+                tiles_checked: 1,
                 rectangles: 1,
                 pixels: 128
             }

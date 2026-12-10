@@ -35,3 +35,20 @@ pub const DEFAULT_ACCENT: u16 = FORMULA;
 pub fn session_accent(seed: u32) -> u16 {
     ACCENT_COLORS[seed as usize % ACCENT_COLORS.len()].1
 }
+
+/// Accent and chrome colors for a view. Content and semantic colors stay fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub accent: u16,
+    pub chrome: u16,
+}
+
+impl Palette {
+    pub const fn new(accent: u16, chrome: u16) -> Self {
+        Self { accent, chrome }
+    }
+
+    pub const fn with_accent(accent: u16) -> Self {
+        Self::new(if accent == 0 { DEFAULT_ACCENT } else { accent }, NAVY)
+    }
+}
