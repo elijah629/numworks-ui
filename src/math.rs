@@ -35,6 +35,55 @@ pub trait MathCanvas: Copy {
     fn text_font(self, text: &str, x: i32, y: i32, fg: u16, bg: u16, small: bool);
 }
 
+fn text_width(text: &str, small: bool) -> i16 {
+    match text {
+        "pi" | "π" => if small { 7 } else { 10 },
+        "infinity" => 12,
+        "<=" | ">=" | "!=" | "->" | "=>" => if small { 9 } else { 10 },
+        "+/-" => if small { 7 } else { 9 },
+        _ => text.chars().count() as i16 * if small { 5 } else { 7 },
+    }
+}
+
+fn draw_pi(p: impl MathCanvas, x: i32, y: i32, small: bool, fg: u16) {
+    // Optical sizes rather than scaling: the cap has a left entry stroke,
+    // and the legs taper outward even inside a fraction or exponent.
+    const NORMAL: &[u16] = &[
+        0b001111111,
+        0b011111111,
+        0b110100100,
+        0b000100100,
+        0b000100100,
+        0b001100100,
+        0b001000100,
+        0b011000110,
+        0b010000011,
+    ];
+    const COMPACT: &[u16] = &[
+        0b011111,
+        0b111111,
+        0b001010,
+        0b001010,
+        0b011010,
+        0b010011,
+    ];
+    let (rows, columns, top) = if small { (COMPACT, 6, y - 4) } else { (NORMAL, 9, y - 5) };
+    for (dy, &row) in rows.iter().enumerate() {
+        let mut col = 0;
+        while col < columns {
+            if row & (1 << (columns - 1 - col)) == 0 {
+                col += 1;
+                continue;
+            }
+            let start = col;
+            while col < columns && row & (1 << (columns - 1 - col)) != 0 {
+                col += 1;
+            }
+            p.fill(x + start, top + dy as i32, col - start, 1, fg);
+        }
+    }
+}
+
 pub type Id = u8;
 #[derive(Clone, Copy)]
 enum Kind {
@@ -165,7 +214,7 @@ impl<'a> Layout<'a> {
                 kind: Kind::Text,
                 start: start as u8,
                 end: self.pos as u8,
-                width: 9,
+                width: text_width("+/-", false),
                 ..EMPTY
             });
         }
@@ -178,7 +227,7 @@ impl<'a> Layout<'a> {
                 kind: Kind::Text,
                 start: start as u8,
                 end: self.pos as u8,
-                width: 10,
+                width: text_width(&self.source[start..self.pos], false),
                 ..EMPTY
             });
         }
@@ -223,7 +272,11 @@ impl<'a> Layout<'a> {
             {
                 self.pos += 1;
             }
-            if self.source.as_bytes().get(self.pos) == Some(&b'(') && depth < 12 {
+            // pi followed by parentheses is still the constant, not a function name.
+            if &self.source[start..self.pos] != "pi"
+                && self.source.as_bytes().get(self.pos) == Some(&b'(')
+                && depth < 12
+            {
                 let name_end = self.pos;
                 let group = self.atom(depth + 1);
                 let child = match self.node(group).kind {
@@ -266,11 +319,7 @@ impl<'a> Layout<'a> {
             kind: Kind::Text,
             start: start as u8,
             end: self.pos as u8,
-            width: if &self.source[start..self.pos] == "infinity" {
-                12
-            } else {
-                (self.pos - start) as i16 * 7
-            },
+            width: text_width(&self.source[start..self.pos], false),
             ..EMPTY
         })
     }
@@ -308,15 +357,7 @@ impl<'a> Layout<'a> {
         match n.kind {
             Kind::Text => {
                 let token = &self.source[n.start as usize..n.end as usize];
-                n.width = if token == "infinity" {
-                    12
-                } else if matches!(token, "<=" | ">=" | "!=" | "->" | "=>") {
-                    9
-                } else if token == "+/-" {
-                    7
-                } else {
-                    (n.end - n.start) as i16 * 5
-                };
+                n.width = text_width(token, true);
                 n.up = 4;
                 n.down = 4;
             }
@@ -525,13 +566,14 @@ impl<'a> Layout<'a> {
                     )
                 }
             }
-            _ => (
-                x + cursor
-                    .saturating_sub(n.start as usize)
-                    .min((n.end - n.start) as usize) as i32
-                    * char_width,
-                y,
-            ),
+            Kind::Text => {
+                let source = &self.source[n.start as usize..n.end as usize];
+                let local = cursor.saturating_sub(n.start as usize).min(source.len());
+                let glyphs = source.chars().count() as i32;
+                let prefix = source.char_indices().take_while(|&(i, _)| i < local).count() as i32;
+                (x + prefix * w / glyphs.max(1), y)
+            }
+            Kind::Empty => (x, y),
         }
     }
     fn inner_range(&self, id: Id) -> (usize, usize) {
@@ -826,12 +868,8 @@ impl<'a> Layout<'a> {
                         }
                         p.fill(x + 1, y + 3, width - 2, 1, fg);
                     }
-                } else if text == "pi" {
-                    let top = y - if n.small { 4 } else { 6 };
-                    let h = if n.small { 7 } else { 11 };
-                    p.fill(x, top, char_width * 2 - 2, 1, fg);
-                    p.fill(x + 2, top, 1, h, fg);
-                    p.fill(x + char_width, top, 1, h, fg);
+                } else if matches!(text, "pi" | "π") {
+                    draw_pi(p, x, y, n.small, fg);
                 } else if text == "*" {
                     for d in 0..5 {
                         p.fill(x + 1 + d, y - 4 + d, 1, 1, fg);
@@ -952,6 +990,58 @@ mod geometry_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pi_has_one_measured_glyph_and_identical_ascii_and_unicode_shapes() {
+        for compact in [false, true] {
+            let render = |source: &str| {
+                let mut l = Layout::new(source);
+                let root = l.expression(0);
+                if compact {
+                    l.compact(root);
+                }
+                let n = l.node(root);
+                let origin = (11, 48);
+                assert_eq!(n.width, if compact { 7 } else { 10 });
+                assert_eq!(l.cursor(root, 0, origin.0, origin.1), origin);
+                assert_eq!(
+                    l.cursor(root, source.len(), origin.0, origin.1),
+                    (origin.0 + i32::from(n.width), origin.1),
+                );
+                let map = RefCell::new([[false; 128]; 120]);
+                l.draw(root, origin.0, origin.1, Pixels(&map), ui::INK, ui::BG);
+                let map = map.into_inner();
+                let points: usize = map.iter().map(|row| row.iter().filter(|&&v| v).count()).sum();
+                assert!(points > 18);
+                for (y, row) in map.iter().enumerate() {
+                    for (x, &pixel) in row.iter().enumerate() {
+                        if pixel {
+                            assert!((origin.0..origin.0 + i32::from(n.width)).contains(&(x as i32)));
+                            assert!((origin.1 - i32::from(n.up)..origin.1 + i32::from(n.down)).contains(&(y as i32)));
+                        }
+                    }
+                }
+                map
+            };
+            assert_eq!(render("pi"), render("π"));
+        }
+    }
+
+    #[test]
+    fn measured_symbol_and_unicode_widths_match_adjacent_carets() {
+        for source in ["pi+1", "π+1", "<=+1", "infinity+1", "+/-+1", "é+1"] {
+            let mut l = Layout::new(source);
+            let root = l.expression(0);
+            let n = l.node(root);
+            let boundary = source.rfind('+').unwrap();
+            assert_eq!(l.cursor(root, boundary, 0, 0).0, i32::from(n.width) - 14);
+            assert_eq!(l.cursor(root, source.len(), 0, 0).0, i32::from(n.width));
+        }
+        let mut l = Layout::new("pi(x)");
+        let root = l.expression(0);
+        assert!(matches!(l.node(root).kind, Kind::Row(..)));
+        assert_eq!(l.cursor(root, 2, 0, 0).0, 10);
     }
 
     #[test]
