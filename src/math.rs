@@ -300,23 +300,44 @@ impl<'a> Layout<'a> {
                     Kind::Group(a) => a,
                     _ => group,
                 };
+                let name = &self.source[start..name_end];
+                if name == "exp" {
+                    let e = self.add(Node {
+                        kind: Kind::Text,
+                        start: start as u8,
+                        end: start as u8 + 1,
+                        width: text_width("e", false),
+                        ..EMPTY
+                    });
+                    self.compact(child);
+                    let (base, exponent) = (self.node(e), self.node(child));
+                    return self.add(Node {
+                        kind: Kind::Power(e, child),
+                        start: start as u8,
+                        end: self.pos as u8,
+                        marker: name_end as u8,
+                        width: base.width + exponent.width,
+                        up: base.up + exponent.up + exponent.down - 2,
+                        down: base.down,
+                        small: false,
+                    });
+                }
                 let n = self.node(child);
-                let root = &self.source[start..name_end] == "sqrt";
+                let (kind, marker, added_width) = match name {
+                    "sqrt" => (Kind::Root(child), 0, 14),
+                    "cbrt" => (Kind::Root(child), b'3', 18),
+                    "abs" => (Kind::Group(child), b'|', 14),
+                    "floor" => (Kind::Group(child), b'f', 14),
+                    "ceil" => (Kind::Group(child), b'c', 14),
+                    _ => (Kind::Call(child), name_end as u8, (name_end - start) as i16 * 7 + 14),
+                };
+                let root = matches!(kind, Kind::Root(_));
                 return self.add(Node {
-                    kind: if root {
-                        Kind::Root(child)
-                    } else {
-                        Kind::Call(child)
-                    },
+                    kind,
                     start: start as u8,
                     end: self.pos as u8,
-                    marker: name_end as u8,
-                    width: n.width
-                        + if root {
-                            14
-                        } else {
-                            (name_end - start) as i16 * 7 + 14
-                        },
+                    marker,
+                    width: n.width + added_width,
                     up: n.up + if root { 3 } else { 0 },
                     down: if root { n.down.max(5) } else { n.down },
                     small: false,
@@ -343,7 +364,7 @@ impl<'a> Layout<'a> {
     fn hide_group(&mut self, id: Id) {
         let n = self.node(id);
         if let Kind::Group(a) = n.kind {
-            if n.marker == b'~' {
+            if matches!(n.marker, b'~' | b'|' | b'f' | b'c') {
                 return;
             }
             let child = self.node(a);
@@ -357,6 +378,14 @@ impl<'a> Layout<'a> {
         }
     }
     pub fn closing(&self, n: Node) -> &'static str {
+        if matches!(n.kind, Kind::Group(_)) {
+            match n.marker {
+                b'|' => return "|",
+                b'f' => return "⌋",
+                b'c' => return "⌉",
+                _ => {}
+            }
+        }
         match self.source.as_bytes().get(n.end.saturating_sub(1) as usize) {
             Some(b')') => ")",
             Some(b']') => "]",
@@ -414,7 +443,7 @@ impl<'a> Layout<'a> {
                     + match n.kind {
                         Kind::Hidden(_) => 0,
                         Kind::Group(_) if n.marker == b'~' => 0,
-                        Kind::Root(_) => 10,
+                        Kind::Root(_) => 10 + if n.marker == b'3' { 3 } else { 0 },
                         Kind::Call(_) => (n.marker - n.start) as i16 * 5 + 10,
                         _ => 10,
                     };
@@ -539,13 +568,8 @@ impl<'a> Layout<'a> {
                 }
                 let offset = match n.kind {
                     Kind::Hidden(_) => 0,
-                    Kind::Root(_) => {
-                        if n.small {
-                            10
-                        } else {
-                            14
-                        }
-                    }
+                    Kind::Root(_) => (if n.small { 10 } else { 14 })
+                        + if n.marker == b'3' { if n.small { 3 } else { 4 } } else { 0 },
                     Kind::Call(_) => (n.marker - n.start) as i32 * char_width + char_width,
                     _ => char_width,
                 };
@@ -651,6 +675,19 @@ impl<'a> Layout<'a> {
         fg: u16,
         bg: u16,
     ) {
+        if matches!(token, "|" | "⌊" | "⌋" | "⌈" | "⌉") {
+            let width = if n.small { 5 } else { 7 };
+            let top = y - i32::from(n.up);
+            let bottom = y + i32::from(n.down) - 1;
+            let left = matches!(token, "⌊" | "⌈");
+            let stem = if token == "|" { width / 2 } else if left { 1 } else { width - 2 };
+            p.fill(x + stem, top, 1, bottom - top + 1, fg);
+            if token != "|" {
+                let edge = if matches!(token, "⌈" | "⌉") { top } else { bottom };
+                p.fill(x + if left { stem } else { 0 }, edge, width - 1, 1, fg);
+            }
+            return;
+        }
         let normal_height = if n.small { 8 } else { 14 };
         if n.up + n.down <= normal_height + 2 || !matches!(token, "(" | ")" | "[" | "]" | "{" | "}")
         {
@@ -792,6 +829,9 @@ impl<'a> Layout<'a> {
                 let left = match n.marker {
                     b'[' => "[",
                     b'{' => "{",
+                    b'|' => "|",
+                    b'f' => "⌊",
+                    b'c' => "⌈",
                     _ => "(",
                 };
                 let right = self.closing(n);
@@ -809,11 +849,16 @@ impl<'a> Layout<'a> {
                 };
                 // Follow the hook through to the vinculum, including when a
                 // fraction or a second radical makes the radicand taller.
-                stroke(p, (x, y + 1), (x + tick, y - 1), fg);
-                stroke(p, (x + tick, y - 1), (x + knee, y + low), fg);
-                stroke(p, (x + knee, y + low), (x + stem, top), fg);
-                p.fill(x + stem, top, w - stem, 1, fg);
-                self.draw(a, x + inset, y, p, fg, bg);
+                let index = if n.marker == b'3' { if n.small { 3 } else { 4 } } else { 0 };
+                if index != 0 {
+                    p.text_font("3", x, y - 7, fg, bg, true);
+                }
+                let root = x + index;
+                stroke(p, (root, y + 1), (root + tick, y - 1), fg);
+                stroke(p, (root + tick, y - 1), (root + knee, y + low), fg);
+                stroke(p, (root + knee, y + low), (root + stem, top), fg);
+                p.fill(root + stem, top, w - index - stem, 1, fg);
+                self.draw(a, root + inset, y, p, fg, bg);
             }
             Kind::Call(a) => {
                 p.text_font(
@@ -1172,6 +1217,41 @@ mod geometry_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn named_structures_draw_math_fences_even_around_fractions() {
+        for (source, marker) in [("abs((x+1)/3)", b'|'), ("floor(x/2)", b'f'), ("ceil(x/2)", b'c')] {
+            for compact in [false, true] {
+                let mut layout = Layout::new(source);
+                let id = layout.expression(0);
+                if compact { layout.compact(id); }
+                let node = layout.node(id);
+                assert!(matches!(node.kind, Kind::Group(_)));
+                assert_eq!(node.marker, marker);
+                let width = if compact { 5 } else { 7 };
+                let map = RefCell::new([[false; 128]; 120]);
+                layout.draw(id, 8, 45, Pixels(&map), ui::INK, ui::BG);
+                let map = map.into_inner();
+                let (left, right) = if marker == b'|' { (width / 2, width / 2) } else { (1, width - 2) };
+                for y in (45 - node.up as usize)..(45 + node.down as usize) {
+                    assert!(map[y][8 + left] && map[y][8 + node.width as usize - width + right], "{source}");
+                }
+                assert_eq!(layout.cursor(id, source.len(), 8, 45), (8 + i32::from(node.width), 45));
+            }
+        }
+        let mut layout = Layout::new("abs(x)/2");
+        let id = layout.expression(0);
+        let Kind::Fraction(numerator, _) = layout.node(id).kind else { panic!("expected fraction"); };
+        assert!(matches!(layout.node(numerator).kind, Kind::Group(_)));
+
+        let mut layout = Layout::new("cbrt(x)");
+        let id = layout.expression(0);
+        assert!(matches!(layout.node(id).kind, Kind::Root(_)));
+        assert_eq!(layout.node(id).marker, b'3');
+        let mut layout = Layout::new("exp(x)");
+        let id = layout.expression(0);
+        assert!(matches!(layout.node(id).kind, Kind::Power(_, _)));
     }
 
     #[test]
