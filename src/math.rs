@@ -898,6 +898,14 @@ pub struct FieldBounds {
     pub width: i32,
     pub height: i32,
 }
+const TRACK: i32 = 5;
+
+fn scroll_thumb(track: i32, visible: i32, content: i32, offset: i32) -> (i32, i32) {
+    let length = (track * visible / content).clamp(7.min(track), track);
+    let start = (track - length) * offset / (content - visible).max(1);
+    (start, length)
+}
+
 /// Draw a math editor into a clipped app-provided canvas.
 pub fn draw_editor(
     editor: &Editor,
@@ -928,21 +936,52 @@ pub fn draw_editor(
         ui::SURFACE
     };
     p.fill(x, y, width, height, bg);
-    let shift = (cx - (width - 15)).max(0);
-    // Follow the caret vertically as well as horizontally; deep fractions remain editable.
-    let base = y + height / 2;
-    let dy = if cy + base + 8 > y + height {
-        y + height - 8 - (cy + base)
-    } else if cy + base - 8 < y {
-        y + 8 - (cy + base)
+    let node = layout.node(root);
+    let up = i32::from(node.up).max(8);
+    let down = i32::from(node.down).max(8);
+    let content_w = i32::from(node.width).max(cx) + 11;
+    let content_h = up + down + 8;
+    let mut horizontal = content_w > width;
+    let vertical = height > TRACK && content_h > height - if horizontal { TRACK } else { 0 };
+    horizontal |= vertical && content_w > width - TRACK;
+    let viewport_w = (width - if vertical { TRACK } else { 0 }).max(1);
+    let viewport_h = (height - if horizontal { TRACK } else { 0 }).max(1);
+    let left = if horizontal {
+        (cx + 11 - viewport_w).clamp(0, (content_w - viewport_w).max(0))
     } else {
         0
     };
-    layout.draw(root, x + 5 - shift, base + dy, p, ui::INK, bg);
+    let top = if vertical {
+        (up + 4 + cy - viewport_h / 2).clamp(0, (content_h - viewport_h).max(0))
+    } else {
+        0
+    };
+    let base = if vertical {
+        y + up + 4 - top
+    } else {
+        // Keep the whole expression visible when it fits, even if one side is taller.
+        y + (viewport_h / 2).clamp(
+            up.min(viewport_h),
+            (viewport_h - down).max(up.min(viewport_h)),
+        )
+    };
+    layout.draw(root, x + 5 - left, base, p, ui::INK, bg);
     if active && !selected {
-        p.fill(x + 5 + cx - shift, base + cy + dy - 8, 1, 16, accent);
+        p.fill(x + 5 + cx - left, base + cy - 8, 1, 16, accent);
     }
-    // The source line also marks selection, including hidden structural bytes.
+    let thumb = if active { accent } else { ui::MUTED };
+    if horizontal && viewport_w > 2 && height > TRACK {
+        let (at, len) = scroll_thumb(viewport_w, viewport_w, content_w, left);
+        let track_y = y + viewport_h;
+        p.fill(x, track_y, width, TRACK, ui::PAPER);
+        p.fill(x + at, track_y + 1, len, TRACK - 2, thumb);
+    }
+    if vertical && viewport_h > 2 && width > TRACK {
+        let (at, len) = scroll_thumb(viewport_h, viewport_h, content_h, top);
+        let track_x = x + viewport_w;
+        p.fill(track_x, y, TRACK, viewport_h, ui::PAPER);
+        p.fill(track_x + 1, y + at, TRACK - 2, len, thumb);
+    }
 }
 
 #[cfg(test)]
@@ -962,6 +1001,14 @@ mod geometry_tests {
             }
         }
         fn text_font(self, _: &str, _: i32, _: i32, _: u16, _: u16, _: bool) {}
+    }
+
+    #[test]
+    fn scroll_thumb_marks_both_ends_and_visible_fraction() {
+        assert_eq!(scroll_thumb(100, 100, 250, 0), (0, 40));
+        assert_eq!(scroll_thumb(100, 100, 250, 75), (30, 40));
+        assert_eq!(scroll_thumb(100, 100, 250, 150), (60, 40));
+        assert_eq!(scroll_thumb(4, 4, 250, 246), (0, 4));
     }
 
     #[test]
