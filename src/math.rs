@@ -46,6 +46,7 @@ fn text_width(text: &str, small: bool) -> i16 {
         }
         "infinity" => 12,
         "ℝ" => if small { 7 } else { 10 },
+        "∪" => if small { 7 } else { 10 },
         "<=" | ">=" | "!=" | "->" | "=>" => {
             if small {
                 9
@@ -859,6 +860,15 @@ impl<'a> Layout<'a> {
                     ] {
                         p.fill(x + dx, y + dy, 1, 1, fg);
                     }
+                } else if text == "∪" {
+                    let width = w - 2;
+                    let height = if n.small { 4 } else { 7 };
+                    let top = y - height + 2;
+                    p.fill(x + 1, top, 1, height - 2, fg);
+                    p.fill(x + width, top, 1, height - 2, fg);
+                    p.fill(x + 2, top + height - 2, 1, 1, fg);
+                    p.fill(x + width - 1, top + height - 2, 1, 1, fg);
+                    p.fill(x + 3, top + height - 1, width - 4, 1, fg);
                 } else if text == "ℝ" {
                     let glyph: &[u16] = if n.small {
                         &[0b111110, 0b101001, 0b101001, 0b111110, 0b101010, 0b101001]
